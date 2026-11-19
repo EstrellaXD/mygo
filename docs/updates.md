@@ -271,14 +271,17 @@ func checkForUpdates(ctx context.Context) {
   through `App.Relaunch`, `App.Quit`, SIGINT or SIGTERM, the app starts a
   short-lived process that waits for it to exit, swaps the bundles, and
   opens the new version after `App.Relaunch`. That process logs each step
-  to `update.log` in the app's logs directory (`~/Library/Logs/<Name>`).
-  An app that crashes, calls `App.Exit` or ends on another signal keeps
-  its version, and so does one opened again while it quit; the next
-  `Install` removes the update it left. On Linux and Windows it replaces
-  the files of the app's folder, and removes those that the running
-  version installed and the new one no longer has, which `.mygo-files` in
-  the folder lists. Files
-  that no version installed stay, such as the data a portable copy keeps
+  to `update.log` in the app's logs directory (`~/Library/Logs/<Name>`,
+  or the one that `App.SetPath(mygo.PathLogs, …)` sets). An app that
+  crashes, calls `App.Exit` or ends on another signal keeps its version,
+  and so does one opened again while it quit, or one that goes on running
+  for five minutes after it began quitting, after which the process gives
+  up. The update then stays next to the app, as a hidden copy of the new
+  version (`.<Name>.app.update-…`), until the next `Install` removes it.
+  On Linux and Windows it replaces the files of the app's folder, and
+  removes those that the running version installed and the new one no
+  longer has, which `.mygo-files` in the folder lists. Files that no
+  version installed stay, such as the data a portable copy keeps
   next to it, and so does the executable the app runs from. An app built
   before MyGo wrote the list has none, so its first update removes
   nothing. On Windows, when the installer's entry in Settings > Apps is
