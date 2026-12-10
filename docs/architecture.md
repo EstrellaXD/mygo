@@ -4759,8 +4759,14 @@ closed window is retained.
   the scene shows (`OpImage`) where the path would draw, with the paths
   after it until the scene adds anything else, so that they keep their
   order, through an atlas of the layer's own drawn into it whenever it
-  fills. Only a mask's cells that are not empty are drawn, and paths
-  drawn there whole take tiles of 128 pixels. A layer composites what
+  fills. Glyphs cannot draw there: when the last paint comes with glyphs
+  of text left out (`System.GlyphsLeftOut`), as large paths painted
+  before the text keep the atlas full frame after frame, the room made
+  lets go of the large paths' masks, and those paths spill at once,
+  without trying the atlas, in that paint and the `pathCrowdedPaints`
+  after it, so that the text gets their room. Only a mask's cells that
+  are not empty are drawn, and paths drawn there whole take tiles of 128
+  pixels. A layer composites what
   its paths would, within the rounding of its 8 bits, and ends with a
   part painted again by itself (`paintPart`), whose layers its next paint
   reuses. The first spill is logged once, and so is a path that still

@@ -588,6 +588,9 @@ type System struct {
 	outGlyphs map[glyphKey]struct{}
 	outRuns   map[runKey]struct{}
 	outMasks  map[uint64]struct{}
+	// glyphsOut tells that the coverage atlas left out glyphs, rather than
+	// masks only (GlyphsLeftOut).
+	glyphsOut bool
 	// subpixel tells that the system's settings ask for subpixel
 	// antialiasing (TextParams).
 	subpixel bool
