@@ -985,6 +985,15 @@ func TestNativeGlassOverWebView(t *testing.T) {
 	if class := hitView(w, 200, 250); !strings.Contains(class, "WebView") {
 		t.Errorf("the view at the page is %q, not the web view", class)
 	}
+	// A window only shortened keeps the glass's place in the content, which
+	// the next frames don't place again: the glass stays at the top (#2927).
+	w.SetSize(400, 220)
+	eventually(t, "the window shortened", func() bool { return float64(w.ContentBounds().Height) < h-50 })
+	eventually(t, "the glass at the top of the shorter window", func() bool {
+		_, f, _, ok := nativeGlass(w)
+		nh := float64(w.ContentBounds().Height)
+		return ok && math.Abs(f[0]) <= 1 && math.Abs(f[1]-(nh-60)) <= 1 && math.Abs(f[2]-400) <= 1 && math.Abs(f[3]-60) <= 1
+	})
 	// The glass of an element that goes away is removed, not only hidden.
 	mygo.RunOnMain(func() { show.Set(false) })
 	eventually(t, "the glass removed", func() bool { class, _, _, ok := nativeGlass(w); return !ok || class == "" })
