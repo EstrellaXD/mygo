@@ -296,7 +296,7 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 		e.text.UseTabSize()
 	}
 	out.ts = text.Style{Family: fam, Size: size, Weight: int(weight), Italic: italic, LineHeight: lh, LetterSpacing: ls, Lang: lang,
-		Features: features, TabSize: tab}
+		Features: features, TabSize: tab, ExactLineHeight: fixed > 0} // whatever fonts its runs fall back to (#2016)
 	out.lineH = lh
 	return out
 }

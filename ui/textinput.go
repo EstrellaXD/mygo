@@ -339,7 +339,11 @@ func (ed *textEdit) setPlaceholder(s string) {
 		x.label = s
 	}
 	ed.placeholder = s
-	ed.e.mark(ed.id, dirtyPaint|dirtyAccess)
+	bits := dirtyPaint | dirtyAccess
+	if !ed.multi {
+		bits |= dirtyLayout // its line may be taller (measureContent)
+	}
+	ed.e.mark(ed.id, bits)
 }
 
 // isReadOnly reports whether the text cannot be changed, which leaves the

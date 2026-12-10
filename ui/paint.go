@@ -1390,12 +1390,13 @@ func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt fu
 // shapeStyle is the text style a text of st lays out in, in the family
 // fam at size.
 func shapeStyle(st cstyle, fam string, size float32) text.Style {
-	lh := st.LineHeight
+	lh, exact := st.LineHeight, false
 	if st.FixedLineHeight > 0 {
-		lh = st.FixedLineHeight / size
+		// Whatever fonts its runs fall back to (#2016).
+		lh, exact = st.FixedLineHeight/size, true
 	}
 	return text.Style{Family: fam, Size: size, Weight: int(st.FontWeight), Italic: st.Italic, LineHeight: lh,
-		LetterSpacing: st.LetterSpacing, Features: st.FontFeatures}
+		ExactLineHeight: exact, LetterSpacing: st.LetterSpacing, Features: st.FontFeatures}
 }
 
 // shapeParams returns the parameters of s laid out alone in st, as
