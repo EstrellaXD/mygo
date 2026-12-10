@@ -93,6 +93,37 @@ func TestTextAlignPlacesRowsInTheRoom(t *testing.T) {
 	}
 }
 
+func TestTextAlignEndWithoutWrapKeepsShortLinesInView(t *testing.T) {
+	st := &State{Buffer: NewBuffer("Title \nA short line"), TextAlign: style.End}
+	tt := newTester(func() { View(st).Style(fillStyle) }, 600, 400)
+	tt.Frame()
+	st.Select(5, 5)
+	tt.Frame()
+	if st.ed.scrollX != 0 {
+		t.Errorf("the caret at the end of a short line scrolls the view to %v", st.ed.scrollX)
+	}
+	if _, h := st.ed.scrollbars(); h {
+		t.Errorf("lines that fit show a horizontal scroll bar: %v wide in %v", st.ed.contentWidth(), st.ed.hTrack())
+	}
+}
+
+func TestOffsetAtCountsTheHangingIndentOfStartRows(t *testing.T) {
+	st := &State{Buffer: NewBuffer("    " + strings.Repeat("indented words that wrap ", 30)), SoftWrap: true}
+	tt := newTester(func() { View(st).Style(fillStyle) }, 600, 400)
+	tt.Frame()
+	l := st.ed.view.line(0)
+	if len(l.rows) < 2 || l.rows[1].indent < st.ed.view.charWidth*2 {
+		t.Fatalf("the line has no hanging indent: %d rows", len(l.rows))
+	}
+	r, ok := st.Rect(l.fromDisp(l.rows[1].from))
+	if !ok {
+		t.Fatal("no rectangle of the second row")
+	}
+	if off, over := st.OffsetAt(ui.Point{X: r.X - l.rows[1].indent/2, Y: r.Y + r.H/2}); !over {
+		t.Errorf("the hanging indent of a wrapped row is not over the text, at %d", off)
+	}
+}
+
 func abs32(f float32) float32 {
 	if f < 0 {
 		return -f
