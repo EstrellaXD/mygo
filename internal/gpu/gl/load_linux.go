@@ -1,4 +1,9 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64)
+
+// On Linux desktops the GL renderer draws only in tests and benchmarks
+// (Offscreen, with EGL): it is the renderer of browsers and Android, whose
+// pixels CI checks there against the CPU's. Linux's windows draw with
+// Vulkan (package vulkan), and no app on Linux links this package.
 
 package gl
 
@@ -19,14 +24,7 @@ var (
 	epoxyGLVersion    func() int32
 	epoxyIsDesktopGL  func() bool
 	epoxyHasExtension func(name string) bool
-	currentGDKContext func() uintptr // gdk_gl_context_get_current, when GDK is loaded
-
-	// GTK's functions of a GtkGLArea's context, when GTK is loaded
-	// (MakeAreaCurrent).
-	gdkClearCurrent    func()                     // gdk_gl_context_clear_current
-	gtkAreaContext     func(area uintptr) uintptr // gtk_gl_area_get_context
-	gtkAreaMakeCurrent func(area uintptr)         // gtk_gl_area_make_current
-	gtkAreaAttach      func(area uintptr)         // gtk_gl_area_attach_buffers
+	eglCurrentContext func() uintptr // eglGetCurrentContext, where libepoxy has EGL
 
 	glGetString             func(name uint32) uintptr
 	glGetError              func() uint32
@@ -183,68 +181,80 @@ func load() error {
 			errLoad = fmt.Errorf("gl: libepoxy lacks %s", strings.Join(missing, ", "))
 			return
 		}
-		// GDK is loaded in apps, where its context tells when GTK
-		// realized the area again; tests make contexts of their own.
-		if sym, err := purego.Dlsym(purego.RTLD_DEFAULT, "gdk_gl_context_get_current"); err == nil && sym != 0 {
-			purego.RegisterFunc(&currentGDKContext, sym)
-		}
-		gtk := map[string]any{
-			"gdk_gl_context_clear_current": &gdkClearCurrent, "gtk_gl_area_get_context": &gtkAreaContext,
-			"gtk_gl_area_make_current": &gtkAreaMakeCurrent, "gtk_gl_area_attach_buffers": &gtkAreaAttach,
-		}
-		for name, f := range gtk {
-			sym, err := purego.Dlsym(purego.RTLD_DEFAULT, name)
-			if err != nil || sym == 0 {
-				gdkClearCurrent = nil // all or none
-				break
-			}
-			purego.RegisterFunc(f, sym)
+		direct(lib)
+		if sym, err := purego.Dlsym(lib, "epoxy_eglGetCurrentContext"); err == nil && sym != 0 {
+			purego.RegisterFunc(&eglCurrentContext, **(**uintptr)(unsafe.Pointer(&sym)))
 		}
 	})
 	return errLoad
 }
 
-// MakeAreaCurrent makes the context of a GtkGLArea current again, with the
-// area's framebuffer bound, when it no longer is during the area's render
-// signal, and reports whether OpenGL has a current context after. GTK
-// makes the area's context current before the signal, but what a frame
-// runs before it draws, as a window that a button's action creates, shows
-// or hides, can leave another context current, or none: GDK's
-// gdk_window_hide clears the current context of the window it hides, and
-// disposing a context makes EGL's current one none. GDK remembers the
-// context it last made current and does nothing when asked for it again,
-// so the area's context is made current again past that memory: cleared
-// first, then made current.
-func MakeAreaCurrent(area uintptr) bool {
-	if load() != nil {
-		return false
+// direct calls the GL functions a frame calls for each batch with
+// purego.SyscallN, through libepoxy's pointer to each: a function
+// RegisterFunc made builds its arguments with reflection on every call,
+// which cost more than the call itself, and a frame makes hundreds.
+func direct(lib uintptr) {
+	ptr := func(name string) *uintptr {
+		sym, err := purego.Dlsym(lib, "epoxy_"+name)
+		if err != nil || sym == 0 {
+			return nil
+		}
+		return *(**uintptr)(unsafe.Pointer(&sym))
 	}
-	if area == 0 || gdkClearCurrent == nil || currentGDKContext == nil {
-		return hasContext()
-	}
-	ctx, has := gtkAreaContext(area), hasContext()
-	if !needsRestore(ctx, currentGDKContext(), has) {
-		return has
-	}
-	gdkClearCurrent()
-	gtkAreaMakeCurrent(area)
-	gtkAreaAttach(area)
-	return hasContext()
-}
-
-// needsRestore reports whether the context of a GtkGLArea, area, must be
-// made current again before drawing into the area: GDK has another
-// context current, current, or OpenGL none at all, has false, whatever
-// GDK thinks. An area without a context has none to make current.
-func needsRestore(area, current uintptr, has bool) bool {
-	return area != 0 && (current != area || !has)
-}
-
-func currentContext() uintptr {
-	if currentGDKContext == nil {
+	b := func(v bool) uintptr {
+		if v {
+			return 1
+		}
 		return 0
 	}
-	return currentGDKContext()
+	if p := ptr("glVertexAttribPointer"); p != nil {
+		glVertexAttribPointer = func(index uint32, size int32, typ uint32, normalized bool, stride int32, offset uintptr) {
+			purego.SyscallN(*p, uintptr(index), uintptr(size), uintptr(typ), b(normalized), uintptr(stride), offset)
+		}
+	}
+	if p := ptr("glScissor"); p != nil {
+		glScissor = func(x, y, w, h int32) { purego.SyscallN(*p, uintptr(x), uintptr(y), uintptr(w), uintptr(h)) }
+	}
+	if p := ptr("glDrawArraysInstanced"); p != nil {
+		glDrawArraysInstanced = func(mode uint32, first, count, instances int32) {
+			purego.SyscallN(*p, uintptr(mode), uintptr(first), uintptr(count), uintptr(instances))
+		}
+	}
+	if p := ptr("glActiveTexture"); p != nil {
+		glActiveTexture = func(unit uint32) { purego.SyscallN(*p, uintptr(unit)) }
+	}
+	if p := ptr("glBindTexture"); p != nil {
+		glBindTexture = func(target, texture uint32) { purego.SyscallN(*p, uintptr(target), uintptr(texture)) }
+	}
+	if p := ptr("glUseProgram"); p != nil {
+		glUseProgram = func(program uint32) { purego.SyscallN(*p, uintptr(program)) }
+	}
+	if p := ptr("glBindBuffer"); p != nil {
+		glBindBuffer = func(target, buffer uint32) { purego.SyscallN(*p, uintptr(target), uintptr(buffer)) }
+	}
+	if p := ptr("glEnable"); p != nil {
+		glEnable = func(c uint32) { purego.SyscallN(*p, uintptr(c)) }
+	}
+	if p := ptr("glDisable"); p != nil {
+		glDisable = func(c uint32) { purego.SyscallN(*p, uintptr(c)) }
+	}
+	if p := ptr("glBlendFunc"); p != nil {
+		glBlendFunc = func(src, dst uint32) { purego.SyscallN(*p, uintptr(src), uintptr(dst)) }
+	}
+	if p := ptr("glBlendFuncSeparate"); p != nil {
+		glBlendFuncSeparate = func(srcRGB, dstRGB, srcAlpha, dstAlpha uint32) {
+			purego.SyscallN(*p, uintptr(srcRGB), uintptr(dstRGB), uintptr(srcAlpha), uintptr(dstAlpha))
+		}
+	}
+}
+
+// currentContext returns EGL's current context, which the renderer was
+// made in.
+func currentContext() uintptr {
+	if eglCurrentContext == nil {
+		return 0
+	}
+	return eglCurrentContext()
 }
 
 func goString(p uintptr) string {
@@ -301,3 +311,6 @@ func infoLog(obj uint32, get func(uint32, uint32, *int32), read func(uint32, int
 	read(obj, n, nil, &buf[0])
 	return strings.TrimSpace(string(buf[:n-1]))
 }
+
+// uploadElement is for browsers' video elements, which Linux has none of.
+func uploadElement(uintptr) bool { return false }

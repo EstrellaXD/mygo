@@ -44,8 +44,9 @@ func special(t reflect.Type) (string, bool) {
 	if implements(t, textMarshaler) || implements(t, textAppender) {
 		return "string", true
 	}
-	if (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && t.Elem().Kind() == reflect.Uint8 {
-		// Byte slices and arrays are base64 strings.
+	if (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && t.Elem() == reflect.TypeFor[byte]() {
+		// Byte slices and arrays are base64 strings, those of a named type
+		// of bytes are arrays.
 		return "string", true
 	}
 	return "", false
@@ -54,7 +55,7 @@ func special(t reflect.Type) (string, bool) {
 func isNumber(k reflect.Kind) bool {
 	switch k {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
 		reflect.Float32, reflect.Float64:
 		return true
 	}
@@ -82,7 +83,7 @@ func validate(t reflect.Type, seen map[reflect.Type]bool) error {
 		return validate(t.Elem(), seen)
 	case reflect.Map:
 		k := t.Key()
-		if k.Kind() != reflect.String && !isNumber(k.Kind()) && !implements(k, textMarshaler) {
+		if k.Kind() != reflect.String && !isNumber(k.Kind()) && !implements(k, textMarshaler) && !implements(k, textAppender) {
 			return fmt.Errorf("map key type %s cannot be encoded as JSON", k)
 		}
 		return validate(t.Elem(), seen)
@@ -106,6 +107,7 @@ type field struct {
 	owner    reflect.Type
 	depth    int
 	tagged   bool
+	fallback bool // an embedded map or jsontext.Value, with no member name
 }
 
 type tagOptions []string
@@ -149,6 +151,7 @@ func structFields(t reflect.Type) []field {
 				continue
 			}
 			name, opts := parseTag(tag)
+			fallback := false
 			// Go embedding implies JSON embedding unless the field is named;
 			// the "embed" option requests it explicitly.
 			if (sf.Anonymous && name == "") || opts.has("embed") {
@@ -162,19 +165,21 @@ func structFields(t reflect.Type) []field {
 						continue
 					}
 				}
+				fallback = et == rawV2Type || et.Kind() == reflect.Map && et.Key().Kind() == reflect.String
 			}
 			if !sf.IsExported() {
 				continue
 			}
 			f := field{
-				name:   name,
-				typ:    sf.Type,
-				goName: sf.Name,
-				owner:  t,
-				depth:  depth,
-				tagged: name != "",
+				name:     name,
+				typ:      sf.Type,
+				goName:   sf.Name,
+				owner:    t,
+				depth:    depth,
+				tagged:   name != "",
+				fallback: fallback,
 			}
-			if f.name == "" {
+			if f.name == "" && !fallback {
 				f.name = sf.Name
 			}
 			f.optional = optional || opts.has("omitempty") || opts.has("omitzero")

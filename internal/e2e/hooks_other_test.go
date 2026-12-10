@@ -1,4 +1,4 @@
-//go:build !darwin && !(linux && (amd64 || arm64)) && !(windows && (amd64 || arm64)) && !js
+//go:build !(darwin && !ios) && !(linux && !android && (amd64 || arm64)) && !(windows && (amd64 || arm64)) && !js
 
 package e2e
 
@@ -40,10 +40,12 @@ func webViewAttached(*mygo.Window) (bool, bool) { return false, false }
 
 // Collection behaviors and deactivating the app are macOS's.
 func collectionBehavior(*mygo.Window) (uint, bool)               { return 0, false }
+func becomesKeyOnlyIfNeeded(*mygo.Window) (bool, bool)           { return false, false }
 func deactivateApp() bool                                        { return false }
 func material(*mygo.Window) (string, int, float64, bool, bool)   { return "", 0, 0, false, false }
 func materialState(*mygo.Window) (int, bool)                     { return 0, false }
 func roundedBacking(*mygo.Window) (bool, float64, float64, bool) { return false, 0, 0, false }
+func windowBacking(*mygo.Window) (bool, float64, bool)           { return false, 0, false }
 func appActive() (bool, bool)                                    { return false, false }
 
 func dockDevTools(*mygo.Window) bool { return false }
@@ -125,8 +127,8 @@ const roleListItem = "list item"
 func clickAndType(*mygo.Window, float64, float64, string) bool { return false }
 func compose(*mygo.Window, string, int, bool) bool             { return false }
 
-// Only Linux draws native UI in a GtkGLArea, nor waits to load the GPU's
-// driver.
+// No platform reads native UI from a framebuffer of OpenGL's any more,
+// and only Linux reads what the compositor shows of it.
 func glSurface(*mygo.Window) (string, []byte, int, int, bool) { return "", nil, 0, 0, false }
 func memoryUI(*testing.T) bool                                { return false }
 func surfaceOnScreen(*mygo.Window) ([]byte, bool)             { return nil, false }
@@ -148,12 +150,25 @@ func popupItemEnabled(string) (bool, bool)           { return false, false }
 func pressKey(*mygo.Window, uint16, string) bool { return false }
 func pressTab(*mygo.Window, bool) bool           { return false }
 
+func pressKeyComposing(*mygo.Window, uint16, string, string, string) bool { return false }
+func pressKeyComposingOver(*mygo.Window, uint16, string, string, string, int, int) bool {
+	return false
+}
+
 func dragFiles(*mygo.Window, float64, float64, []string) (bool, bool) { return false, false }
+
+func dropFilesFrom(*mygo.Window, float64, float64, float64, float64, []string) (bool, bool, bool) {
+	return false, false, false
+}
 
 // AppKit's older accessibility API is macOS's.
 func axAttribute(*mygo.Window, string, string) (string, bool, bool, bool) {
 	return "", false, false, false
 }
+
+// keyboardTarget would say where keys typed now go, which only Windows'
+// tests ask the system.
+func keyboardTarget(*mygo.Window) string { return "" }
 
 func pressEscape(*mygo.Window) bool { return false }
 
@@ -182,3 +197,28 @@ func dismissPageMenu()                                   {}
 func takeForeground(*mygo.Window) {}
 
 func pressLetter(*mygo.Window, byte, bool) bool { return false }
+
+func glassTint(*mygo.Window) (red, green, blue, alpha float64, ok bool) { return 0, 0, 0, 0, false }
+
+func nativeGlassSupported() bool { return false }
+
+func nativeGlass(*mygo.Window) (class string, frame [4]float64, style int, ok bool) {
+	return "", frame, 0, false
+}
+
+func nativeGlassTint(*mygo.Window) (red, green, blue, alpha float64) { return 0, 0, 0, 0 }
+
+func activateApp() {}
+
+func hitView(*mygo.Window, float64, float64) string { return "" }
+
+// Only X servers keep a keyboard's state for the tests after a test: see
+// left_behind_linux_test.go.
+func keyboardState() (state string, restore func()) { return "", func() {} }
+
+// pointerOnContent moves nothing here: tests that open something under
+// the pointer leave it where it is.
+func pointerOnContent(*mygo.Window, float64, float64) {}
+
+// accessCan reports whether assistive technology can do an action.
+func accessCan(string) bool { return false }

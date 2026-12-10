@@ -83,16 +83,23 @@ func objectGetBreakConditions(this, before, after uintptr) uintptr {
 	return 0
 }
 
-// layoutObjects keeps the objects of the layout being made alive and in
-// place until the next.
-var layoutObjects struct {
+// layoutObjects keeps the objects of a layout alive and in place until
+// the layout is released (unpin). Each layout has its own: the engines of
+// Testers lay out text on goroutines of their own, at the same time, and
+// a layout whose words are kept whole lays its lines out again within it
+// (keepWords).
+type layoutObjects struct {
 	objects []dwObject
 	pinner  runtime.Pinner
 }
 
+// unpin lets go of the objects once the layout that holds them is
+// released.
+func (lo *layoutObjects) unpin() { lo.pinner.Unpin() }
+
 // setObjects makes each rune of the spans with an ObjectWidth an inline
-// object of the layout; units are the code units of the runes.
-func setObjects(layout uintptr, spans []Span, units []uint32) {
+// object of the layout, kept in lo; units are the code units of the runes.
+func setObjects(lo *layoutObjects, layout uintptr, spans []Span, units []uint32) {
 	n := 0
 	from := 0
 	for _, sp := range spans {
@@ -102,10 +109,7 @@ func setObjects(layout uintptr, spans []Span, units []uint32) {
 		}
 		from = to
 	}
-	lo := &layoutObjects
-	lo.pinner.Unpin()
 	if n == 0 {
-		lo.objects = nil
 		return
 	}
 	lo.objects = make([]dwObject, n)
@@ -147,7 +151,7 @@ func objectRuns(layout uintptr, lines []shapedLine, ends []uint32, spans []Span,
 				var hit dwHitTestMetrics
 				call(layout, layoutHitTestTextPosition, uintptr(pos), 0, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)), uintptr(unsafe.Pointer(&hit)))
 				g := Glyph{X: hit.left, Advance: sp.ObjectWidth, Cluster: index[pos], RTL: hit.bidiLevel&1 != 0}
-				// Runs are in visual order, as DirectWrite draws them.
+				// Runs are in visual order, their glyphs too (shape).
 				runs := lines[li].runs
 				at := 0
 				for at < len(runs) && (len(runs[at].glyphs) == 0 || runs[at].glyphs[0].X < g.X) {

@@ -30,12 +30,41 @@ const (
 	// dollar followed by a space or a digit, nor before a closing one
 	// following a space or followed by a digit. It needs ExtMath.
 	ExtDollarMath
+	// ExtAlerts are GitHub's alerts: a block quote at the top level whose
+	// first line is [!NOTE], [!TIP], [!IMPORTANT], [!WARNING] or
+	// [!CAUTION] alone, followed by its text (Block.Alert).
+	ExtAlerts
+	// ExtMentions are GitHub's mentions of people and teams, as @octocat
+	// and @github/docs, in text outside code and links (Mention).
+	ExtMentions
+	// ExtReferences are GitHub's references to issues and pull requests,
+	// as #123, GH-123 and octocat/hello#123, in text outside code and
+	// links (Reference).
+	ExtReferences
+	// ExtTagFilter is cmark-gfm's tagfilter: in HTML, the raw tags whose
+	// content a browser reads to their end are escaped instead — title,
+	// textarea, style, xmp, iframe, noembed, noframes, script and
+	// plaintext — so that a <script> written in Markdown is text where
+	// the HTML is shown or pasted, as it is on GitHub. Other raw HTML,
+	// as an event handler's attribute, is still HTML.
+	ExtTagFilter
+	// ExtFrontmatter is the front matter of a document: lines between
+	// --- and --- (YAML) or +++ and +++ (TOML) at its very start, which
+	// make a Frontmatter block, whose lines are the metadata, unparsed. The
+	// fences stand alone on their lines, but for spaces and tabs after
+	// them. Without a closing fence there is no front matter, and the
+	// lines read as CommonMark does. It is not in Default: a reply that
+	// opens with a thematic break and has another further down is no
+	// front matter.
+	ExtFrontmatter
 
-	// GFM is GitHub Flavored Markdown.
-	GFM = ExtTables | ExtTaskLists | ExtStrikethrough | ExtAutolinks
+	// GFM is GitHub Flavored Markdown, as its spec has it.
+	GFM = ExtTables | ExtTaskLists | ExtStrikethrough | ExtAutolinks | ExtTagFilter
 	// Default is GitHub Flavored Markdown with footnotes and math, as
-	// language models write it.
-	Default = GFM | ExtFootnotes | ExtMath
+	// language models write it, and the alerts, mentions and references
+	// of GitHub's comments. Mentions and references are text until a
+	// view resolves them.
+	Default = GFM | ExtFootnotes | ExtMath | ExtAlerts | ExtMentions | ExtReferences
 )
 
 // Kind is what a block is.
@@ -71,9 +100,14 @@ const (
 	FootnoteDefinition
 	// MathBlock is display math, whose lines are its TeX.
 	MathBlock
+	// Frontmatter is the metadata at the start of a document (see
+	// ExtFrontmatter), whose lines are those between the fences, and Info
+	// its format, "yaml" or "toml". It is the first block, and holds no
+	// inlines: reading the metadata is up to the caller.
+	Frontmatter
 )
 
-var kindNames = [...]string{"root", "paragraph", "heading", "thematic break", "code block", "HTML block", "quote", "list", "item", "table", "table row", "table cell", "footnote definition", "math block"}
+var kindNames = [...]string{"root", "paragraph", "heading", "thematic break", "code block", "HTML block", "quote", "list", "item", "table", "table row", "table cell", "footnote definition", "math block", "front matter"}
 
 func (k Kind) String() string {
 	if int(k) < len(kindNames) {
@@ -100,6 +134,45 @@ const (
 	AlignCenter
 	AlignRight
 )
+
+// Alert is the kind of a GitHub alert.
+type Alert uint8
+
+const (
+	NoAlert Alert = iota
+	AlertNote
+	AlertTip
+	AlertImportant
+	AlertWarning
+	AlertCaution
+)
+
+var alertNames = [...]string{"", "Note", "Tip", "Important", "Warning", "Caution"}
+
+// String returns the alert's title, as GitHub shows it: Note, Tip,
+// Important, Warning or Caution.
+func (a Alert) String() string {
+	if int(a) < len(alertNames) {
+		return alertNames[a]
+	}
+	return ""
+}
+
+// alertOf returns the alert a line marks, as [!NOTE], in any case and
+// with spaces or tabs around it, or NoAlert.
+func alertOf(line string) Alert {
+	line = strings.Trim(line, " \t")
+	if len(line) < 6 || line[0] != '[' || line[1] != '!' || line[len(line)-1] != ']' {
+		return NoAlert
+	}
+	name := line[2 : len(line)-1]
+	for a := AlertNote; a <= AlertCaution; a++ {
+		if strings.EqualFold(name, alertNames[a]) {
+			return a
+		}
+	}
+	return NoAlert
+}
 
 // Block is a block of a document: blocks are in document order, a block's
 // children right after it, up to its Next.
@@ -133,6 +206,11 @@ type Block struct {
 	Fenced bool
 	// Header tells a table's header row.
 	Header bool
+	// Alert is the kind of a block quote that is a GitHub alert, its
+	// [!NOTE] line not in its text (ExtAlerts): a marker alone in its
+	// paragraph leaves a paragraph without lines (LineCount 0), which
+	// shows nothing.
+	Alert Alert
 	// Align is the alignment of a table's columns.
 	Align []Align
 
@@ -167,9 +245,10 @@ type seg struct {
 }
 
 // Info returns a fenced code block's info string, unescaped, its
-// language first (see Language).
+// language first (see Language), or the format of front matter: "yaml" or
+// "toml".
 func (b *Block) Info() string {
-	if b.Kind != CodeBlock {
+	if b.Kind != CodeBlock && b.Kind != Frontmatter {
 		return ""
 	}
 	return b.info
@@ -247,6 +326,14 @@ type Document struct {
 	steps int
 	// marks is the buffer of the last sourceMap.
 	marks []int
+	// fmScanned is, while the source opens with a fence that no line
+	// closes (see ExtFrontmatter), the offset of the first line not yet
+	// searched for the closing fence, so that appended text is searched
+	// alone; 0 when nothing was.
+	fmScanned int
+	// fmSteps counts the bytes searched for closing fences, for tests to
+	// check that text is searched once.
+	fmSteps int
 }
 
 type oldInline struct {
@@ -304,6 +391,7 @@ func (d *Document) reset() {
 	d.defs = d.defs[:0]
 	d.notes = map[string]int{}
 	d.restart, d.restartAt = 0, 1
+	d.fmScanned = 0
 }
 
 // Source returns the text of the document.

@@ -46,6 +46,10 @@ type blockState struct {
 	// $$, and mathDone one that ended.
 	mathBracket bool
 	mathDone    bool
+	// alert is a quote's alert whose marker is all its first paragraph
+	// holds: the quote is an alert if a block follows it (see
+	// alertQuote).
+	alert Alert
 }
 
 func (s *blockState) mathClose() string {
@@ -105,7 +109,11 @@ func isASCIILetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }
 // parseTail parses the source again from the restart point.
 func (d *Document) parseTail() {
 	at, off := d.restartAt, d.restart
-	removed := d.truncate(at, off)
+	if at > 1 && d.frontmatterArrived() {
+		at, off = 1, 0
+		d.restart, d.restartAt = off, at
+	}
+	removed := d.truncate(at, off, true)
 	d.parseShown(nil)
 	d.refsChanged(removed, at, off)
 	d.unheal()
@@ -134,7 +142,7 @@ func (d *Document) parseShown(resync func(line int) bool) bool {
 	if d.streaming && d.ext&ExtTables != 0 {
 		// A table's header waits for its delimiter row.
 		if c := d.heldTableRow(cut); c < cut {
-			d.truncate(d.restartAt, d.restart)
+			d.truncate(d.restartAt, d.restart, true)
 			d.parse(d.restart, c, nil)
 			cut = c
 		}
@@ -155,22 +163,33 @@ func (d *Document) edit(from, to int, text string) {
 		if int(d.blocks[j].parse.firstLine) > from {
 			break
 		}
-		prev, k = k, j
+		// A table made of a paragraph's last line goes with the paragraph.
+		if d.blocks[j].parse.joined == 0 {
+			prev = k
+		}
+		k = j
 	}
 	at, off := 1, 0
 	if prev > 0 {
 		at, off = d.restartOf(prev)
 	}
-	tail := append([]Block(nil), d.blocks[at:]...)
-	oldSegs := append([]seg(nil), d.segs...)
-	oldDefs := append([]definition(nil), d.defs...)
-	oldRefs := make(map[string]linkRef, len(d.refs))
-	for key, r := range d.refs {
-		oldRefs[key] = r
-	}
-	oldRestart, oldRestartAt, oldTail, oldCut := d.restart, d.restartAt, d.tail, d.cut
-	removed := d.truncate(at, off)
 	d.src = old[:from] + text + old[to:]
+	if from < d.fmScanned {
+		// The lines before the edit's are still those searched.
+		d.fmScanned = lineStartOf(old, from)
+	}
+	if at > 1 && d.frontmatterArrived() {
+		at, off = 1, 0
+	}
+	segBase := len(d.segs)
+	if at < len(d.blocks) {
+		segBase = int(d.blocks[at].segMark)
+	}
+	tail := append([]Block(nil), d.blocks[at:]...)
+	oldSegs := append([]seg(nil), d.segs[segBase:]...)
+	oldDefs := append([]definition(nil), d.defs...)
+	oldRestart, oldRestartAt, oldTail, oldCut := d.restart, d.restartAt, d.tail, d.cut
+	removed := d.truncate(at, off, false)
 	d.restart, d.restartAt = off, at
 	editEnd := from + len(text)
 	j, met := 0, -1
@@ -187,7 +206,9 @@ func (d *Document) edit(from, to int, text string) {
 		}
 		return false
 	}
+	inlLimit := len(tail)
 	if d.parseShown(resync) {
+		inlLimit = met
 		splitAt := int(tail[met].parse.firstLine)
 		shift := len(d.blocks) - (at + met)
 		for m := met; m < len(tail); m++ {
@@ -202,7 +223,7 @@ func (d *Document) edit(from, to int, text string) {
 			if b.parse.joined > 0 {
 				b.parse.joined += int32(shift)
 			}
-			segs := oldSegs[b.segA:b.segB]
+			segs := oldSegs[int(b.segA)-segBase : int(b.segB)-segBase]
 			b.segMark = int32(len(d.segs))
 			b.segA = b.segMark
 			for _, sg := range segs {
@@ -214,8 +235,7 @@ func (d *Document) edit(from, to int, text string) {
 			if b.textS >= 0 {
 				b.textS += int32(delta)
 			}
-			if b.inlOK && len(b.inl) > 0 {
-				b.inl = append([]Inline(nil), b.inl...)
+			if delta != 0 && b.inlOK && len(b.inl) > 0 {
 				for x := range b.inl {
 					b.inl[x].Start += delta
 					b.inl[x].End += delta
@@ -251,6 +271,13 @@ func (d *Document) edit(from, to int, text string) {
 		}
 		d.cut = oldCut + delta
 	}
+	for m := 0; m < inlLimit; m++ {
+		b := &tail[m]
+		if b.inlOK && b.segB > b.segA {
+			segs := oldSegs[int(b.segA)-segBase : int(b.segB)-segBase]
+			d.oldInl = append(d.oldInl, oldInline{int(segs[0].start), b.rev, b.text, slices.Clone(segs), b.inl, b.labels, b.healed})
+		}
+	}
 	d.refsChanged(removed, at, off)
 	d.unheal()
 }
@@ -258,13 +285,15 @@ func (d *Document) edit(from, to int, text string) {
 // truncate drops the blocks from index at, parsed from offset off, and
 // the definitions made there, which it returns, keeping their inlines
 // to reuse.
-func (d *Document) truncate(at, off int) map[string]linkRef {
+func (d *Document) truncate(at, off int, saveOldInl bool) map[string]linkRef {
 	clear(d.oldInl)
 	d.oldInl = d.oldInl[:0]
-	for i := at; i < len(d.blocks); i++ {
-		b := &d.blocks[i]
-		if b.inlOK && b.segB > b.segA {
-			d.oldInl = append(d.oldInl, oldInline{int(d.segs[b.segA].start), b.rev, b.text, slices.Clone(d.segsOf(b)), b.inl, b.labels, b.healed})
+	if saveOldInl {
+		for i := at; i < len(d.blocks); i++ {
+			b := &d.blocks[i]
+			if b.inlOK && b.segB > b.segA {
+				d.oldInl = append(d.oldInl, oldInline{int(d.segs[b.segA].start), b.rev, b.text, slices.Clone(d.segsOf(b)), b.inl, b.labels, b.healed})
+			}
 		}
 	}
 	root := &d.blocks[0]
@@ -435,6 +464,19 @@ func (d *Document) parse(off, end int, resync func(line int) bool) bool {
 	d.tail = -1
 	d.restart, d.restartAt = off, len(d.blocks)
 	src := p.src
+	if off == 0 && d.ext&ExtFrontmatter != 0 {
+		if fm, ok := d.frontmatter(src); ok {
+			d.addFrontmatter(src, fm)
+			off = fm.next
+			if fm.complete {
+				d.restart, d.restartAt = off, len(d.blocks)
+			} else {
+				// More text may continue the closing fence's line: parse it
+				// again from the top.
+				d.restart, d.restartAt = 0, 1
+			}
+		}
+	}
 	pos := off
 	// The next \n and \r, found once each, so that lines ending in one
 	// of them alone take linear time.
@@ -641,6 +683,7 @@ func (p *blockParser) finalize(i int) int {
 	b.parse.open = false
 	b.Next = len(d.blocks)
 	switch {
+	case b.Kind == MathBlock && b.parse.mathDone:
 	case b.segB > b.segA:
 		b.End = int(d.segs[b.segB-1].end)
 	case b.parse.lastChild >= 0:
@@ -651,6 +694,9 @@ func (p *blockParser) finalize(i int) int {
 		if !p.resolveDefinitions(i) {
 			p.removeLast(i)
 			return parent
+		}
+		if p.ext&ExtAlerts != 0 {
+			p.alertMarker(i)
 		}
 	case CodeBlock:
 		if !b.Fenced {
@@ -681,7 +727,13 @@ func (p *blockParser) finalize(i int) int {
 		}
 	case Item:
 		if b.parse.lastChild < 0 {
-			b.End = b.Start + 1
+			// A childless item spans its own line, so its end is that line's
+			// end rather than one byte into a multi-byte marker.
+			b.End = max(b.End, lineEndFrom(p.src, b.Start))
+		}
+	case Quote:
+		if b.parse.alert != NoAlert {
+			p.alertQuote(i)
 		}
 	}
 	if parent >= 0 {
@@ -691,11 +743,74 @@ func (p *blockParser) finalize(i int) int {
 	return parent
 }
 
+// alertMarker reads the first line of paragraph i, the first block of a
+// top-level quote, as GitHub does an alert's marker: [!NOTE] alone on
+// it makes the quote an alert, its text the lines after. A marker alone
+// in its paragraph waits for the quote to end (see alertQuote), as a
+// quote of the marker alone is no alert.
+func (p *blockParser) alertMarker(i int) {
+	d := p.d
+	b := &d.blocks[i]
+	q := b.Parent
+	if q <= 0 || d.blocks[q].Kind != Quote || d.blocks[q].Parent != 0 || b.parse.prev >= 0 || b.segB == b.segA {
+		return
+	}
+	s := d.segs[b.segA]
+	a := alertOf(d.src[s.start:s.end])
+	if a == NoAlert {
+		return
+	}
+	if b.segB-b.segA == 1 {
+		d.blocks[q].parse.alert = a
+		return
+	}
+	b.segA++
+	b.text, b.textS = "", -1
+	b.Start = int(d.segs[b.segA].start)
+	d.blocks[q].Alert = a
+}
+
+// alertQuote makes quote i, whose first paragraph is an alert's marker
+// alone, the alert if a block other than a footnote's definition follows
+// the marker, or, while streaming, if the quote is still being written.
+// The marker's paragraph stays, without lines, which shows nothing.
+func (p *blockParser) alertQuote(i int) {
+	d := p.d
+	q := &d.blocks[i]
+	m := i + 1
+	if m >= q.Next || d.blocks[m].Kind != Paragraph || d.blocks[m].segB-d.blocks[m].segA != 1 {
+		return
+	}
+	follows := d.streaming && q.Open
+	for j := d.blocks[m].Next; j < q.Next && !follows; j = d.blocks[j].Next {
+		follows = d.blocks[j].Kind != FootnoteDefinition
+	}
+	if !follows {
+		return
+	}
+	q.Alert = q.parse.alert
+	mb := &d.blocks[m]
+	mb.segB = mb.segA
+	mb.text, mb.textS = "", -1
+}
+
 func (p *blockParser) firstChild(i int) int {
 	if p.d.blocks[i].parse.lastChild < 0 {
 		return -1
 	}
 	return i + 1
+}
+
+// lineEndFrom returns the offset of the line ending that ends the line
+// starting at from, or len(src) when that line reaches the end of src.
+func lineEndFrom(src string, from int) int {
+	from = max(0, min(from, len(src)))
+	for at := from; at < len(src); at++ {
+		if isLineEnd(src[at]) {
+			return at
+		}
+	}
+	return len(src)
 }
 
 func (p *blockParser) nextSibling(i int) int {

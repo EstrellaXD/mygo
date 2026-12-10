@@ -89,11 +89,12 @@ type candidates struct {
 // a file that does not, is left out, and its keys fall back as missing ones
 // do: `mygo generate` and `mygo i18n check` report them.
 func NewCatalog(fsys fs.FS, source string) (*Catalog, error) {
-	linkTimes()
+	linkFormats()
 	return newCatalog(fsys, source)
 }
 
-// newCatalog is NewCatalog without linking the formatting of dates.
+// newCatalog is NewCatalog without linking the formatting of dates and
+// amounts.
 func newCatalog(fsys fs.FS, source string) (*Catalog, error) {
 	src := Normalize(source)
 	if src == "" || IsPseudo(src) {
@@ -197,12 +198,13 @@ func (c *Catalog) Add(fsys fs.FS) error {
 // app, then to the library's. A library's catalog is not registered: the
 // languages an app ships are its own.
 func NewLibraryCatalog(fsys fs.FS, source, namespace string) (*Catalog, error) {
-	linkTimes()
+	linkFormats()
 	return newLibraryCatalog(fsys, source, namespace)
 }
 
 // newLibraryCatalog is NewLibraryCatalog without linking the formatting
-// of dates, for MyGo's own strings (internal/i18nlink), which have none.
+// of dates and amounts, for MyGo's own strings (internal/i18nlink), which
+// have none.
 func newLibraryCatalog(fsys fs.FS, source, namespace string) (*Catalog, error) {
 	if namespace == "" || strings.ContainsAny(namespace, ".@ ") {
 		return nil, fmt.Errorf("i18n: %q is not a namespace", namespace)
@@ -453,12 +455,33 @@ func SetLocaleFunc(f func() string) {
 
 // Locale returns the language the app shows, as the function SetLocaleFunc
 // set returns it, or "" before it is set, which catalogs read as their
-// source language.
+// source language. In a binding of native UI (package ui), what reads it,
+// as the functions `mygo generate` writes do, is said again as the
+// language changes. While a ui.Tester shows a language of its own
+// (Tester.SetLocale), it returns that one.
 func Locale() string {
+	i18nlink.LocaleReads.Add(1)
+	if l := i18nlink.TesterLocale.Load(); l != nil {
+		return *l
+	}
 	if f := localeFunc.Load(); f != nil {
 		return (*f)()
 	}
 	return ""
+}
+
+// Say returns what say says in the language the app shows (Locale): the
+// functions `mygo generate` writes say their messages with it. In native
+// UI (package ui), a message a view's body says this way and shows as it
+// is, as ui.Text(locales.Title()), is said again in place as the language
+// changes, as a binding saying it is. say must be safe to call from any
+// goroutine, and say the same message again given another language.
+func Say(say func(locale string) string) string {
+	s := say(Locale())
+	if h := i18nlink.Said.Load(); h != nil {
+		(*h)(s, i18nlink.LocaleReads.Load(), say)
+	}
+	return s
 }
 
 func init() {

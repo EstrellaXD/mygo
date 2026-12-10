@@ -33,7 +33,7 @@ func (ed *editor) run(cmd Command) bool {
 	case MoveSubwordRight, SelectSubwordRight:
 		return ed.move(cmd == SelectSubwordRight, func(s sel) int { return wordRight(*r, s.head, extra, true) })
 	case MoveUp, SelectUp, MoveDown, SelectDown, MovePageUp, SelectPageUp, MovePageDown, SelectPageDown:
-		if ed.complete.open() && (cmd == MoveUp || cmd == MoveDown) {
+		if ed.completing() && (cmd == MoveUp || cmd == MoveDown) {
 			ed.complete.step(direction(cmd == MoveUp))
 			return true
 		}
@@ -137,7 +137,7 @@ func (ed *editor) run(cmd Command) bool {
 			ed.selRedo = append(ed.selRedo, slices.Clone(ed.sels))
 			ed.sels = mergeSels(ed.clampSels(ed.selUndo[n-1]))
 			ed.selUndo = ed.selUndo[:n-1]
-			ed.reveal = revealFit
+			ed.reveal, ed.keepScrollX = revealFit, false
 			return true
 		}
 		return false
@@ -146,7 +146,7 @@ func (ed *editor) run(cmd Command) bool {
 			ed.selUndo = append(ed.selUndo, slices.Clone(ed.sels))
 			ed.sels = mergeSels(ed.clampSels(ed.selRedo[n-1]))
 			ed.selRedo = ed.selRedo[:n-1]
-			ed.reveal = revealFit
+			ed.reveal, ed.keepScrollX = revealFit, false
 			return true
 		}
 		return false
@@ -164,7 +164,7 @@ func (ed *editor) run(cmd Command) bool {
 		return true
 	case Cancel:
 		switch {
-		case ed.complete.open():
+		case ed.completing():
 			ed.complete.close()
 		case ed.hover.open():
 			ed.hover.close()
@@ -174,6 +174,11 @@ func (ed *editor) run(cmd Command) bool {
 			ed.find.open = false
 			ed.needsBuild = true
 			ed.refocus = true
+		case ed.snippet != nil:
+			ed.snippet = nil
+			p := ed.primary()
+			p.collapse(p.head)
+			ed.setSels([]sel{p}, revealFit)
 		case len(ed.sels) > 1:
 			p := ed.primary()
 			ed.setSels([]sel{p}, revealFit)
@@ -191,7 +196,7 @@ func (ed *editor) run(cmd Command) bool {
 		ed.copy(cmd == Cut)
 		return true
 	case Paste:
-		ed.paste(ed.services.ReadClipboard())
+		ed.paste(ed.readClipboard(), true)
 		return true
 	case Backspace:
 		return ed.backspace()
@@ -229,7 +234,7 @@ func (ed *editor) run(cmd Command) bool {
 			}
 			cut = append(cut, r.Slice(s.head, end))
 		}
-		ed.services.WriteClipboard(strings.Join(cut, "\n"))
+		ed.writeClipboard(strings.Join(cut, "\n"))
 		return ed.deleteMove(func(s sel) int {
 			end := r.LineEnd(r.LineOf(s.head))
 			if end == s.head {
@@ -240,8 +245,11 @@ func (ed *editor) run(cmd Command) bool {
 	case DeleteLine:
 		return ed.deleteLines()
 	case Newline:
-		if ed.complete.open() {
+		if ed.completing() {
 			return ed.acceptCompletion()
+		}
+		if ed.markdownNewline() {
+			return true
 		}
 		return ed.newline()
 	case NewlineAbove, NewlineBelow:
@@ -265,10 +273,16 @@ func (ed *editor) run(cmd Command) bool {
 	case Indent:
 		return ed.indentLines(1)
 	case Outdent, Backtab:
+		if cmd == Backtab && ed.stepSnippet(true) {
+			return true
+		}
 		return ed.indentLines(-1)
 	case Tab:
-		if ed.complete.open() {
+		if ed.completing() {
 			return ed.acceptCompletion()
+		}
+		if ed.stepSnippet(false) {
+			return true
 		}
 		if ed.acceptSuggestion() {
 			return true
@@ -347,7 +361,7 @@ func (ed *editor) run(cmd Command) bool {
 		return true
 	case ScrollCursorCenter:
 		if cr, ok := ed.caretRect(ed.primary().head); ok {
-			ed.setScroll(float64(cr.Y) - float64(ed.viewH-ed.view.lineHeight)/2)
+			ed.setScroll(float64(cr.Y) - float64(ed.viewH-min(cr.H, ed.viewH))/2)
 		}
 		return true
 	case ScrollLineUp, ScrollLineDown:
@@ -386,7 +400,7 @@ func (ed *editor) move(extend bool, fn func(sel) int) bool {
 	sels := slices.Clone(ed.sels)
 	for i := range sels {
 		s := &sels[i]
-		to := ed.overFolds(s.head, fn(*s))
+		to := ed.stepTo(*s, fn)
 		if extend {
 			s.head = to
 		} else {
@@ -497,22 +511,56 @@ func direction(back bool) int {
 // overFolds moves a caret going from off to to over the lines a fold
 // hides rather than into them, which would unfold them: going forward to
 // the first line shown after them, back to the end of the line folding
-// them, as Zed and VS Code skip a fold.
+// them, as Zed and VS Code skip a fold. It moves over the lines
+// replacements hide alike.
 func (ed *editor) overFolds(off, to int) int {
 	r := &ed.view.text
-	h := heights{hidden: ed.hiddenSpans()}
+	hidden := ed.hiddenSpans()
+	if rl := ed.view.replacedLines(); len(rl) > 0 {
+		// hiddenSpans is read-only. Merge in the separate scratch buffer,
+		// as hiddenLines does, without adding a diff's collapsed lines.
+		ed.hiddenScratch = append(ed.hiddenScratch[:0], hidden...)
+		hidden = mergeSpans(append(ed.hiddenScratch, rl...))
+		ed.hiddenScratch = hidden
+	}
+	h := heights{hidden: hidden}
 	line := r.LineOf(to)
 	if !h.isHidden(line) {
 		return to
+	}
+	// A block standing in for lines is a place to stop, at the start of
+	// its replacement, as what any replacement shows is.
+	if rep, ok := ed.standIn(line); ok {
+		if to > off && off >= rep.Start {
+			return rep.End
+		}
+		return rep.Start
 	}
 	for _, sp := range h.hidden {
 		if line < sp.from || line > sp.to {
 			continue
 		}
+		// A block standing in further on is the next place to stop.
+		ahead := lineSpan{line + 1, sp.to}
+		if to < off {
+			ahead = lineSpan{sp.from, line - 1}
+		}
+		if rep, ok := ed.standInWithin(ahead, to > off); ok {
+			return rep.Start
+		}
+		// A hidden prefix has no caret at zero. Keep a stand-in already
+		// reached; otherwise stop at the first shown source position.
+		if to < off && sp.from == 0 {
+			if r.LineOf(off) <= sp.to {
+				return off
+			}
+			// The replacement can end within the first shown line.
+			return ed.overReplacements(0, r.LineStart(sp.to+1))
+		}
 		if to > off && sp.to+1 < r.LineCount() {
 			return r.LineStart(sp.to + 1)
 		}
-		return r.LineEnd(sp.from - 1)
+		return r.LineEnd(max(sp.from-1, 0))
 	}
 	return to
 }

@@ -6,6 +6,8 @@ export interface LinkOptions {
   docsDir: string
   repoDir: string
   repoUrl: string
+  /** Where the docs are published: "/docs", or "/zh/docs" in Chinese. */
+  basePath?: string
 }
 
 /** README.md is the directory's page; other files keep their path. */
@@ -29,6 +31,13 @@ export function omitRepositoryOnly(tree: Root) {
   })
 }
 
+const cliCommandVersion = /(github\.com\/egoist\/mygo\/cmd\/mygo@)v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]*[0-9A-Za-z])?/g
+
+/** Rewrites pinned `cmd/mygo@v...` commands in docs to the given version. */
+export function rewriteCliVersion(source: string, version?: string): string {
+  return version ? source.replace(cliCommandVersion, `$1v${version}`) : source
+}
+
 /** Links between docs stay on the site; links to repository files go to GitHub. */
 export function rewriteHref(href: string, file: string, links: LinkOptions, markdown = false) {
   if (/^[a-z][a-z0-9+.-]*:|^\/\/|^#|^\//i.test(href)) return href
@@ -39,7 +48,7 @@ export function rewriteHref(href: string, file: string, links: LinkOptions, mark
   const rel = path.relative(links.docsDir, abs)
   if (abs.endsWith(".md") && !rel.startsWith("..") && !path.isAbsolute(rel)) {
     const slug = slugOf(rel)
-    return (slug ? `/docs/${slug}` : "/docs") + (markdown ? ".md" : "") + suffix
+    return (links.basePath ?? "/docs") + (slug ? `/${slug}` : "") + (markdown ? ".md" : "") + suffix
   }
   const repoPath = path.relative(links.repoDir, abs).split(path.sep).join("/")
   return `${links.repoUrl}/${path.extname(abs) ? "blob" : "tree"}/main/${repoPath}${suffix}`

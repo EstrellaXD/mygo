@@ -26,7 +26,7 @@ type Content interface {
 
 // attachContent connects the window's Content to its surface. Main thread
 // only.
-func (w *Window) attachContent() {
+func (w *Window) attachContent(content Content) {
 	s := w.native.Surface()
 	if s == nil {
 		panic("mygo: the backend " + backend().Name() + " created no surface for the window's Content")
@@ -34,6 +34,8 @@ func (w *Window) attachContent() {
 	w.conn = &surface.Conn{
 		Surface:        s,
 		Window:         w,
+		Menus:          windowMenus{w},
+		ContentCorners: w.contentCorners(),
 		Clipboard:      backend().Clipboard(),
 		StartDataDrag:  w.startDataDrag,
 		CancelDataDrag: w.cancelDataDrag,
@@ -86,6 +88,8 @@ func (w *Window) attachContent() {
 				}
 			})
 		},
+		PostMain:      postMain,
+		IsMainThread:  isMainThread,
 		PlaceWebViews: w.placeWebViews,
 		PopupMenu: func(m *platform.Menu, x, y float64, chosen func(int)) {
 			pos := &platform.Point{X: int(math.Round(x)), Y: int(math.Round(y))}
@@ -102,7 +106,7 @@ func (w *Window) attachContent() {
 	if f := w.fit; f != nil && f.native != nil && w.flyout != nil {
 		f.native(w, w.conn)
 	}
-	w.content.AttachContent(w.conn)
+	content.AttachContent(w.conn)
 }
 
 // contentMenu returns the items of a context menu of the Content, whose
@@ -111,6 +115,9 @@ func contentMenu(m *platform.Menu, chosen func(int)) []*MenuItem {
 	items := make([]*MenuItem, 0, len(m.Items))
 	for _, p := range m.Items {
 		it := &MenuItem{Label: p.Label, Accelerator: p.Accelerator, Disabled: !p.Enabled, Hidden: !p.Visible, Checked: p.Checked}
+		if p.Icon != nil {
+			it.Icon = &MenuIcon{p.Icon}
+		}
 		switch p.Type {
 		case platform.MenuItemSeparator:
 			it.Type = MenuItemSeparator
@@ -135,7 +142,7 @@ func contentMenu(m *platform.Menu, chosen func(int)) []*MenuItem {
 // page runs fn with the native window, unless the window shows Content
 // and so has no page.
 func (w *Window) page(fn func(n platform.Window)) {
-	if w.content != nil {
+	if w.content {
 		return
 	}
 	w.do(fn)
@@ -143,18 +150,20 @@ func (w *Window) page(fn func(n platform.Window)) {
 
 // pageGet is page for functions returning a value.
 func pageGet[T any](w *Window, fn func(n platform.Window) T) T {
-	if w.content != nil {
+	if w.content {
 		var zero T
 		return zero
 	}
 	return get(w, fn)
 }
 
-// Invalidate redraws the window's Content, as after a change of the state
-// its user interface shows. It is safe from any goroutine; calls made
+// Invalidate redraws the window's Content, and looks again at its
+// vibrancy (SetVibrancy). It runs no view again: a native UI view shows
+// new state as the signals it reads change, set from a goroutine in
+// Update or Context.Post. It is safe from any goroutine; calls made
 // before the next frame make one frame. It does nothing for a web page.
 func (w *Window) Invalidate() {
-	if w.content == nil || !w.invalidating.CompareAndSwap(false, true) {
+	if !w.content || !w.invalidating.CompareAndSwap(false, true) {
 		return
 	}
 	postMain(func() {
@@ -163,30 +172,30 @@ func (w *Window) Invalidate() {
 	})
 }
 
-// Update runs fn on the main thread, where the window's Content builds its
-// user interface, then redraws the Content. Goroutines change the state
-// the interface shows through it:
+// Update runs fn on the main thread, where the window's Content and its
+// signals live, as the Content runs an event handler: with the window's
+// context current (ui.Current), and the writes of its signals batched, so
+// that what they wake runs once, as fn returns. Then it wakes the Content
+// for its next frame. Goroutines change the signals the interface shows
+// through it:
 //
 //	go func() {
 //		items := load()
-//		win.Update(func() { app.items = items })
+//		win.Update(func() { app.items.Set(items) })
 //	}()
 //
-// It returns without waiting for fn. The Content builds again after every
-// call, whether fn changed the state or not. A goroutine that polls data
-// that rarely changes, as a counter or a status, compares it on the main
-// thread with RunOnMain, which redraws nothing, and calls Invalidate when
-// it changed:
-//
-//	mygo.RunOnMain(func() {
-//		if n != app.connections {
-//			app.connections = n
-//			win.Invalidate()
-//		}
-//	})
+// It returns without waiting for fn. A view takes its ui.Context
+// (ui.Current) before it starts a goroutine and posts to it the same way
+// (Context.Post). A Set of the value a signal holds wakes nothing, so a
+// goroutine polling data that rarely changes, as a counter or a status,
+// sets it in every Update and only its changes lay out and paint.
 func (w *Window) Update(fn func()) {
 	postMain(func() {
-		fn()
+		if c := w.conn; c != nil && c.Handle != nil {
+			c.Handle(fn)
+		} else {
+			fn()
+		}
 		w.contentChanged()
 	})
 }
@@ -237,7 +246,15 @@ func (h *windowHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
 	if ev.Kind == platform.SurfaceFrame {
 		framing := h.w.framing
 		h.w.framing = true
-		defer func() { h.w.framing = framing }()
+		defer func() {
+			h.w.framing = framing
+			if !framing && h.w.showLater {
+				// The frame waited handling events (Secrets.Get), where
+				// the settleShow NewWindow posted ran and left the
+				// window to show: it shows on the next turn.
+				postMain(h.w.settleShow)
+			}
+		}()
 	}
 	resolveDataDrag(ev.Drag)
 	c := h.w.conn

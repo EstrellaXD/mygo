@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/internal/bridge"
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	// MyGo's own strings in the languages the tests show.
@@ -247,6 +248,80 @@ func TestLocaleSavedAndEnvironment(t *testing.T) {
 	}
 }
 
+// TestChosenLocale checks that ChosenLocale reports what SetLocale chose
+// and keeps, "" while the app follows the user's languages, which Locale
+// can't tell from the language they resolve to.
+func TestChosenLocale(t *testing.T) {
+	localeTest(t, []string{"en", "de", "zh-Hans"}, "zh-CN")
+	if got, shown := App.ChosenLocale(), App.Locale(); got != "" || shown != "zh-Hans" {
+		t.Fatalf("following the system, ChosenLocale() = %q, Locale() = %q", got, shown)
+	}
+	for _, c := range []struct{ tag, chosen, shown string }{
+		// The language the system resolves to, chosen.
+		{"zh-Hans", "zh-Hans", "zh-Hans"},
+		// Normalized, as kept, with the language shown.
+		{"de_AT", "de-AT", "de"},
+		// A language the app is not written in: kept, the user's shown.
+		{"ko", "ko", "zh-Hans"},
+		{"en-XA", "en-XA", "en-XA"},
+		{"", "", "zh-Hans"},
+	} {
+		App.SetLocale(c.tag)
+		// Off the main thread, without waiting for SetLocale's work: it
+		// is queued before ChosenLocale's.
+		if got := App.ChosenLocale(); got != c.chosen {
+			t.Errorf("after SetLocale(%q), ChosenLocale() = %q, want %q", c.tag, got, c.chosen)
+		}
+		if got := App.Locale(); got != c.shown {
+			t.Errorf("after SetLocale(%q), Locale() = %q, want %q", c.tag, got, c.shown)
+		}
+	}
+	// On the main thread, at once.
+	onMain(func() {
+		App.SetLocale("de")
+		if got := App.ChosenLocale(); got != "de" {
+			t.Errorf("on the main thread, ChosenLocale() = %q, want de", got)
+		}
+	})
+}
+
+// TestChosenLocaleSavedAndEnvironment checks that ChosenLocale reports
+// the language saved in an earlier run, and the one of MYGO_LOCALE.
+func TestChosenLocaleSavedAndEnvironment(t *testing.T) {
+	dir := localeTest(t, []string{"en", "de", "ja"}, "en")
+	restart := func() {
+		locales.mu.Lock()
+		locales.loaded, locales.override, locales.fromEnv = false, "", false
+		locales.mu.Unlock()
+	}
+	t.Cleanup(func() {
+		locales.mu.Lock()
+		locales.fromEnv = false
+		locales.mu.Unlock()
+	})
+	if err := os.WriteFile(filepath.Join(dir, localeFile), []byte("de-CH\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	// Read on the first call, as the app starts.
+	if got := App.ChosenLocale(); got != "de-CH" {
+		t.Errorf("ChosenLocale() = %q, saved de-CH", got)
+	}
+	t.Setenv("MYGO_LOCALE", "ja_JP")
+	restart()
+	if got := App.ChosenLocale(); got != "ja-JP" {
+		t.Errorf("ChosenLocale() = %q, MYGO_LOCALE ja_JP", got)
+	}
+	// While the app runs, SetLocale chooses another for the run.
+	App.SetLocale("")
+	if got := App.ChosenLocale(); got != "" {
+		t.Errorf("ChosenLocale() = %q after SetLocale(\"\") under MYGO_LOCALE", got)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, localeFile)); strings.TrimSpace(string(data)) != "de-CH" {
+		t.Errorf("the file has %q, want de-CH", data)
+	}
+}
+
 func TestRegion(t *testing.T) {
 	localeTest(t, []string{"en"}, "en-US")
 	var heard heardList[Region]
@@ -330,28 +405,50 @@ func TestPagesLocale(t *testing.T) {
 	}
 }
 
+// TestContentLocale checks that native UI follows the language the app
+// shows, painting again as it changes, and the user's region.
 func TestContentLocale(t *testing.T) {
 	localeTest(t, []string{"en", "ja"}, "en-US")
 	var locale string
+	var c *ui.Context
 	var region i18n.Region
 	frames := 0
-	_, _, s := contentWindow(t, func(c *ui.Context) {
-		locale, region, frames = c.Locale(), c.Region(), frames+1
-		ui.Text(c, "直")
+	day := ui.NewSignal(time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC))
+	_, _, s := contentWindow(t, func() {
+		c = ui.Current()
+		ui.Text("直").Draw(func(*ui.Painter, ui.Rect) { locale, frames = c.Locale(), frames+1 })
+		ui.DateInput(day).Label("Day")
+		r := c.Region()
+		ui.Effect(func() { region = r.Get() })
 	})
 	if locale != "en" || region.Locale != "en-US" {
 		t.Errorf("the view sees %q %+v", locale, region)
 	}
 	before := frames
 	App.SetLocale("ja")
-	onMain(func() { s.Frame() })
+	frame(s)
 	if locale != "ja" || frames == before {
 		t.Errorf("after SetLocale(ja) the view sees %q in %d frames", locale, frames-before)
 	}
 	fb.SetSystemRegion(platform.Region{Locale: "ja_JP", FirstWeekday: 0, HourCycle: 24})
-	onMain(func() { s.Frame() })
+	frame(s)
 	if region.Locale != "ja-JP" || region.HourCycle != 24 {
 		t.Errorf("after the region changed the view sees %+v", region)
+	}
+	// The controls write dates in the formats as they change.
+	onMain(func() { s.Send(platform.SurfaceEvent{Kind: platform.AccessibilityOn}) })
+	frame(s)
+	var value string
+	onMain(func() {
+		tree, _ := s.Accessibility()
+		for _, n := range tree.Nodes {
+			if n.Label == "Day" {
+				value = n.Value
+			}
+		}
+	})
+	if value != "2026/10/5" {
+		t.Errorf("the date input shows %q in Japan's formats", value)
 	}
 }
 
@@ -454,14 +551,22 @@ func TestCatalogsReadLocale(t *testing.T) {
 func TestContentDirection(t *testing.T) {
 	localeTest(t, []string{"en", "ar"}, "en-US")
 	var dir ui.Direction
-	_, _, s := contentWindow(t, func(c *ui.Context) { dir = c.Direction() })
-	if dir != ui.LeftToRight {
-		t.Errorf("English is laid out %v", dir)
+	var box ui.Element
+	_, _, s := contentWindow(t, func() {
+		dir = ui.Current().Direction()
+		ui.Row().Style(style.Width(style.Fill)).Children(func() {
+			box = ui.Box().Style(style.Width(50), style.Height(20))
+		})
+	})
+	var b ui.Rect
+	onMain(func() { b = box.Bounds() })
+	if dir != ui.LeftToRight || b.X != 0 {
+		t.Errorf("English is laid out %v, the box at %v", dir, b)
 	}
 	App.SetLocale("ar")
-	onMain(func() { s.Frame() })
-	if dir != ui.RightToLeft {
-		t.Errorf("Arabic is laid out %v", dir)
+	onMain(func() { s.Frame(); b = box.Bounds() })
+	if b.X != 250 {
+		t.Errorf("in Arabic, the box is at %v: want the row from the right", b)
 	}
 }
 
@@ -471,12 +576,12 @@ func TestContentDirection(t *testing.T) {
 func TestBackendTexts(t *testing.T) {
 	localeTest(t, []string{"en", "zh-Hans"}, "en")
 	onMain(func() {})
-	if got := platform.CurrentTexts(); got.OK != "OK" || got.Cancel != "Cancel" || got.About != "About \x00" {
+	if got := platform.CurrentTexts(); got.OK != "OK" || got.Cancel != "Cancel" || got.About != "About \x00" || got.NotAFolder != platform.DefaultTexts.NotAFolder {
 		t.Fatalf("in English: %+v", got)
 	}
 	App.SetLocale("zh-Hans")
 	onMain(func() {})
-	if got := platform.CurrentTexts(); got.OK != "好" || got.Cancel != "取消" || got.Open != "打开" || got.SelectFolder != "选择文件夹" || got.About != "关于\x00" {
+	if got := platform.CurrentTexts(); got.OK != "好" || got.Cancel != "取消" || got.Open != "打开" || got.SelectFolder != "选择文件夹" || got.About != "关于\x00" || got.NotAFolder != "无法选择此位置。请改为选择文件夹。" {
 		t.Errorf("in Chinese: %+v", got)
 	}
 	var buttons []string

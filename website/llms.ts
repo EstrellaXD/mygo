@@ -10,51 +10,25 @@ import { unified } from "unified"
 import { visit } from "unist-util-visit"
 import type { Plugin } from "vite"
 
-import { omitRepositoryOnly, rewriteHref, slugOf, type LinkOptions } from "./src/lib/markdown-source.ts"
+import { omitRepositoryOnly, rewriteCliVersion, rewriteHref, slugOf, type LinkOptions } from "./src/lib/markdown-source.ts"
 import { site } from "./src/lib/site.ts"
 
+/** A tree of the docs: the English pages and their Chinese, at ../docs-zh. */
+const trees = (repoDir: string) => [
+  { dir: path.join(repoDir, "docs"), basePath: "/docs", index: true },
+  { dir: path.join(repoDir, "docs-zh"), basePath: "/zh/docs", index: false },
+]
+
 /** All downloads, keyed by their site path, for the build and dev server. */
-export async function docsAssets(repoDir: string): Promise<Map<string, string>> {
-  const docsDir = path.join(repoDir, "docs")
-  const links: LinkOptions = { docsDir, repoDir, repoUrl: site.repo }
-  const files = (await fs.readdir(docsDir, { recursive: true }))
-    .filter((file) => file.endsWith(".md"))
-    .sort((a, b) => {
-      // Each book's introduction comes before its pages.
-      const key = (file: string) => file.replace(/(^|[\\/])README\.md$/, "$1")
-      return key(a).localeCompare(key(b), "en")
-    })
+export async function docsAssets(repoDir: string, version?: string): Promise<Map<string, string>> {
   const assets = new Map<string, string>()
   const books = { docs: [] as string[], ui: [] as string[] }
   const full: string[] = [`# ${site.name} documentation`, site.description]
-  const processor = unified().use(remarkParse).use(remarkGfm).use(remarkStringify, { fences: true })
-
-  for (const file of files) {
-    const abs = path.join(docsDir, file)
-    const tree = processor.parse(await fs.readFile(abs, "utf8")) as Root
-    omitRepositoryOnly(tree)
-    visit(tree, (node) => {
-      if (node.type !== "link" && node.type !== "definition" && node.type !== "image") return
-      const href = rewriteHref(node.url, abs, links, true)
-      // Absolute URLs also work when the page is in llms-full.txt.
-      node.url = href.startsWith("/") && !href.startsWith("//") ? new URL(href, site.url).href : href
-    })
-    const slug = slugOf(file)
-    const pathname = (slug ? `/docs/${slug}` : "/docs") + ".md"
-    if (assets.has(pathname)) throw new Error(`Duplicate Markdown page: ${pathname}`)
-    const url = site.url + pathname
-    const title = tree.children.find((node) => node.type === "heading" && node.depth === 1)
-    const lead = tree.children.find((node) => node.type === "paragraph")
-    const name = title ? toString(title) : slug
-    const description = lead ? toString(lead).replace(/\s+/g, " ") : ""
-    const source = processor.stringify(tree)
-    assets.set(pathname, source)
-    const book = slug === "ui" || slug.startsWith("ui/") ? "ui" : "docs"
-    const label = name.replace(/[\[\]\\]/g, "\\$&")
-    books[book].push(`- [${label}](${url})${description ? `: ${description}` : ""}`)
-    full.push(`---\n\nSource: ${url}\n\n${source.trimEnd()}`)
+  for (const tree of trees(repoDir)) {
+    // A tree not translated yet, as in a checkout of the English docs alone.
+    if (!(await fs.stat(tree.dir).catch(() => null))) continue
+    await markdownAssets(repoDir, tree.dir, tree.basePath, tree.index, assets, books, full, version)
   }
-
   assets.set("/llms.txt", [
     `# ${site.name}`,
     `> ${site.description}`,
@@ -66,21 +40,69 @@ export async function docsAssets(repoDir: string): Promise<Map<string, string>> 
   return assets
 }
 
-export function llmsDocs(repoDir: string): Plugin {
+/** The Markdown of every page of a tree; the English one's pages also make llms.txt and llms-full.txt. */
+async function markdownAssets(
+  repoDir: string,
+  docsDir: string,
+  basePath: string,
+  listed: boolean,
+  assets: Map<string, string>,
+  books: { docs: string[]; ui: string[] },
+  full: string[],
+  version?: string
+) {
+  const processor = unified().use(remarkParse).use(remarkGfm).use(remarkStringify, { fences: true })
+  const links: LinkOptions = { docsDir, repoDir, repoUrl: site.repo, basePath }
+  const files = (await fs.readdir(docsDir, { recursive: true }))
+    .filter((file) => file.endsWith(".md"))
+    .sort((a, b) => {
+      // Each book's introduction comes before its pages.
+      const key = (file: string) => file.replace(/(^|[\\/])README\.md$/, "$1")
+      return key(a).localeCompare(key(b), "en")
+    })
+  for (const file of files) {
+    const abs = path.join(docsDir, file)
+    const tree = processor.parse(rewriteCliVersion(await fs.readFile(abs, "utf8"), version)) as Root
+    omitRepositoryOnly(tree)
+    visit(tree, (node) => {
+      if (node.type !== "link" && node.type !== "definition" && node.type !== "image") return
+      const href = rewriteHref(node.url, abs, links, true)
+      // Absolute URLs also work when the page is in llms-full.txt.
+      node.url = href.startsWith("/") && !href.startsWith("//") ? new URL(href, site.url).href : href
+    })
+    const slug = slugOf(file)
+    const pathname = basePath + (slug ? `/${slug}` : "") + ".md"
+    if (assets.has(pathname)) throw new Error(`Duplicate Markdown page: ${pathname}`)
+    const url = site.url + pathname
+    const title = tree.children.find((node) => node.type === "heading" && node.depth === 1)
+    const lead = tree.children.find((node) => node.type === "paragraph")
+    const name = title ? toString(title) : slug
+    const description = lead ? toString(lead).replace(/\s+/g, " ") : ""
+    const source = processor.stringify(tree)
+    assets.set(pathname, source)
+    if (!listed) continue
+    const book = slug === "ui" || slug.startsWith("ui/") ? "ui" : "docs"
+    const label = name.replace(/[\[\]\\]/g, "\\$&")
+    books[book].push(`- [${label}](${url})${description ? `: ${description}` : ""}`)
+    full.push(`---\n\nSource: ${url}\n\n${source.trimEnd()}`)
+  }
+}
+
+export function llmsDocs(repoDir: string, version?: string): Plugin {
   return {
     name: "mygo-markdown-docs",
     applyToEnvironment: (environment) => environment.name === "client",
     async generateBundle() {
-      for (const [pathname, source] of await docsAssets(repoDir)) {
+      for (const [pathname, source] of await docsAssets(repoDir, version)) {
         this.emitFile({ type: "asset", fileName: pathname.slice(1), source })
       }
     },
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const pathname = req.url?.split("?", 1)[0] ?? ""
-        if (pathname !== "/llms.txt" && pathname !== "/llms-full.txt" && !/^\/docs(?:\/.*)?\.md$/.test(pathname)) return next()
+        if (pathname !== "/llms.txt" && pathname !== "/llms-full.txt" && !/^(?:\/zh)?\/docs(?:\/.*)?\.md$/.test(pathname)) return next()
         try {
-          const source = (await docsAssets(repoDir)).get(pathname)
+          const source = (await docsAssets(repoDir, version)).get(pathname)
           if (source === undefined) return next()
           res.setHeader("Content-Type", `${pathname.endsWith(".md") ? "text/markdown" : "text/plain"}; charset=utf-8`)
           res.end(source)

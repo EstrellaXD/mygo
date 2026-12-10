@@ -2,9 +2,8 @@
 
 The inspector shows the elements of a window of native UI in a panel
 docked beside the content, as Chrome's developer tools show a page's: the
-tree of elements as markup, the styles, box model and properties of the
-one chosen, highlighted over the content, how long frames take, and
-issues.
+tree of elements as markup, the style of the one chosen, written in Go,
+highlighted over the content, the work each frame does, and issues.
 
 Windows whose developer tools are on open it with View → Toggle Developer
 Tools, `F12`, or `Alt+Cmd+I` on macOS and `Ctrl+Shift+I` elsewhere, and
@@ -19,67 +18,164 @@ mygo.NewWindow(mygo.WindowOptions{
 })
 ```
 
-The content gives the panel the right of the window: the view gets a
-narrower window, as `c.Size()` tells.
+The panel takes the right of the window, and the view and its overlays
+are laid out beside it. Drag the panel's left edge to resize it; in a
+window narrower than 520 points it takes half. On a phone held upright it
+docks along the bottom instead, the full width of the screen, and leaves
+the view the top 45%. It follows the window's theme, light or dark.
 
 Production builds of `mygo build` leave the inspector out, as their
-developer tools are off: it takes some 250 KB of a binary. `mygo build
--debug` keeps it, as `MYGO_INSPECTOR=1 mygo build` does in a production
-build, for a window with `DevToolsEnabled` to open it there. Apps built
-with `go build` keep it unless `-tags mygo_noinspector` leaves it out. Drag the panel's left edge to resize
-it. The panel follows the appearance, light or dark.
-
-The toolbar's RTL toggle lays the window out [right to left](right-to-left.md),
-or back, to try an interface before it is translated; the panel itself
-stays left to right. An element's computed styles show its `direction`.
+developer tools are off: the build tag `mygo_noinspector` removes it
+whole. `mygo build -debug` keeps it, as `MYGO_INSPECTOR=1 mygo build`
+does in a production build. Apps built with `go build` keep it unless
+`-tags mygo_noinspector` leaves it out.
 
 ## Elements
 
-The tree shows each element as a tag: the widget it is, as `<Button>` or
-`<List>`, else `<Row>`, `<Column>`, `<Text>` and the like, with its `key`
-and `label` as attributes, and the text of a text inside it. Elements near
-the root show what is inside them; the arrow of an element opens and
-closes it, and Alt-click opens or closes everything inside.
+The tree shows each element as a tag: the widget its role says it is, as
+`<Button>` or `<List>`, else `<Row>`, `<Column>`, `<Scroll>`, `<Text>`,
+and `<Group>` for the elements of a `Show`, `For` or `Dynamic`, with its
+`key` and `label` as attributes. An element holding only a text shows it
+inline, as `<Button>Add</Button>`. Elements near the root show what is
+inside them; the arrow of an element opens and closes it, and Alt-click
+opens or closes everything inside. Layers above the view (dialogs,
+popovers, menus drawn in the window) follow the view's root as
+`<Layer>`.
 
 - Hovering a row highlights its element over the content, as Chrome does:
-  its content in blue, padding in green, border in yellow and margins in
-  orange, with a tooltip telling its size, colors, font and spacing, and
-  what assistive technology sees: its name and role, and whether the
-  keyboard can focus it. Rows of elements with a
-  [transition](transitions.md) say so.
-- Clicking a row chooses its element; the arrows move the choice, Left
-  and Right close and open the element chosen, or go to its parent and
-  into it. The breadcrumbs below the tree show the path to it, and choose
-  an element of the path.
+  its content in blue, padding in green and border in yellow, with its
+  size.
+- Clicking a row chooses its element; Up and Down move the choice, Left
+  closes the element chosen or goes to the one around it, and Right opens
+  it or goes into it. The breadcrumbs above its style choose an element of
+  the path to it.
+- `Cmd+F` (`Ctrl+F`) finds elements by their tag, text, label or key,
+  closed in the tree or not: Enter goes to the next match, Shift+Enter to
+  the one before, and Escape closes the bar.
 - The picker of the toolbar, then a click on the content, chooses the
   element under the pointer: the click goes to the inspector, not to the
   element. Escape stops picking.
-- `Cmd+F` (`Ctrl+F`) finds elements by their tag, text, label or key.
+- The toolbar's **RTL** button lays the window out [right to
+  left](right-to-left.md), and back; the inspector stays left to right.
 
-Below the tree, the element chosen has three tabs:
+## Copying
 
-- **Styles**: the styles it sets, as a CSS rule, with where the app built
-  it (the file and line of the call that created it, or gave it its
-  `Key`), then the text styles it inherits, by the element setting them.
-  MyGo's layout is CSS's, so the properties are CSS's: `flex-direction`,
-  `gap`, `padding`, `flex-grow`, `width`, `color`, …
-- **Computed**: the box model, its margins, border, padding and content,
-  with their sizes, and the values the element has as laid out: its size
-  and place in the window, its font, its scroll offset.
-- **Properties**: what it is (its type, ID, key, text), its state
-  (focused, under the pointer, pressed, disabled, moving), and what
-  assistive technology sees of it.
+`Cmd+C` (`Ctrl+C`) in the tree copies the element chosen as markup, with
+everything inside it open and nothing cut short, for an issue or a chat:
+
+```
+<Column key="app">
+  <Row key="toolbar">
+    <Button>Add</Button>
+  </Row>
+  <Text>Inside</Text>
+</Column>
+```
+
+A row's context menu copies its element, or its styles as the Styles tab
+shows them, in Go, the fields turned off as comments. **Copy** in
+Performance copies the counts as a table of text, and in Issues the
+issues, one a line.
+
+## Styles
+
+The element chosen shows its style: the properties it sets (a zero
+an attribute set too), then
+the styles of its states (`Hover`, `Pressed`, `Focused`, `Disabled`,
+`Checked`, `Enter`, `Exit`), marked when they apply, then the text styles
+it inherits and the element they come from, its box and what assistive
+technology sees of it.
+
+Click a value to type another, in Go, as you would give it to the
+property's attribute: `120`, `s.Fill`, `s.Percent(50)`, `s.Pad(8, 16)`,
+`s.Hex("#fde68a")`, `s.Palette.Accent.Alpha(0.5)`, `s.Center`. The
+package may be written `s.`, `style.`, `ui.`, or left out (`Fill`,
+`Center`), and a few shorthands read too: `50%`, `8 16` for padding,
+`#fde68a`. The window follows as you type; Enter or clicking away keeps
+the value, Escape goes back. `Up` and `Down` move its first number by 1,
+with `Shift` by 10 and with `Alt` by 0.1. A value that does not read
+shows struck through, and the field is the view's meanwhile.
+
+- The box before a field turns it off and on; before an inherited one, on
+  the element it comes from.
+- The `+` of a style adds a field, typed as `Opacity: 0.5`, or several,
+  comma separated; a name that is no style property shows marked.
+- `Shadow`, `Pose` and `Transition` are typed as their Go literals:
+  `s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.2)}`,
+  `s.Transform{Y: -2, Scale: 1.05}`, `&ui.Transition{Animation: ui.Snappy, Pose: true}`, an
+  `Animation` as `ui.Smooth`, `ui.Snappy`, `ui.Bouncy` or
+  `ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseInOut}`.
+
+The changes apply over what the view sets, so they outlast its bindings
+running again, and last until **Reset** or the inspector closes. They
+change neither the code nor the view's state. **Copy as Go** puts them on
+the clipboard, by element, as the attributes to give after the
+element's own, and the properties to remove:
+
+```go
+// Column key="box", in Root > Column
+.Style(s.Width(180), s.Background(s.Palette.Accent), s.Opacity(0.5))
+// Remove Radius (10)
+```
+
+## Where an element is made
+
+Below its states, the element chosen shows the file and line of the code
+that made it, as `main.go:42`, its whole path in a tooltip: the innermost
+call outside package `ui` as the element was made. Click it to open that
+line in your editor: the command `MYGO_EDITOR` names, else `VISUAL`'s or
+`EDITOR`'s, with the line passed as each editor expects (VS Code and its
+forks, Cursor, Zed, Sublime Text, the JetBrains IDEs, TextMate, Vim's and
+Emacs's windows, Notepad++). A command with `{file}` and `{line}` says
+where they go, for an editor not known: `MYGO_EDITOR='kitty nvim +{line}
+{file}'`. Editors that draw in a terminal, which an app does not have,
+are passed over. Without an editor the file opens in the system's
+application for it. What goes wrong is listed in **Issues**.
+
+Windows with developer tools note where each element is made as it is
+made, about half a microsecond each (the calls on the stack, read only for
+the element chosen); production builds note nothing. A build with
+`-trimpath`, or an app run away from its source, shows the location
+without a link.
+
+## Forcing states
+
+The chips above the style force states on the element chosen, to style a
+hover or a press without holding the pointer there: `:hover`, `:active`,
+`:focus`, `:focus-visible`, `:disabled` and `:checked`. The element shows
+the styles of those states, and the tree shows them beside it. The real
+focus and pointer stay where they are, and the forced states go when the
+inspector closes.
+
+## Showing layouts
+
+Containers laying out two children or more have a `flex` badge in the
+tree (`grid` for a grid), and their style a **Show layout** button. Either
+keeps their layout over the content until clicked again or the inspector
+closes: their padding, the boxes of their children, and the room between
+them hatched: the gaps, and the room the children leave. A grid shows its
+tracks instead, their lines numbered from 1 as `ColumnStart` and
+`RowStart` count them, and its gaps hatched.
 
 ## Performance and issues
 
-**Performance** shows how long the last frames took to build, lay out and
-paint, as bars against the time between two refreshes of the window's
-display (8.3 ms at 120 Hz, 16.7 ms at 60 Hz), with the last, the average
-and the slowest. Set `MYGO_FRAME_STATS` to log slow frames as well
-(see [Rendering](rendering.md)).
+**Performance** shows the work of the view's last frames, counted as the
+engine counts it (`Tester.Stats`): bindings run, nodes made, measured,
+arranged, texts shaped, nodes painted anew, subtrees reused from the last
+frame, and those moved. A change should cost what it changed, not the
+size of the window: a label changing runs its binding, shapes its text,
+and paints it and its ancestors. The inspector's own work is left out.
 
-**Issues** lists mistakes found while building, which the toolbar counts:
-two elements given the same `Key` under one parent, say, share one state,
-so that a click, the focus or scrolling meant for one goes to the other.
-Apps log each one once; a [Tester](testing.md) panics where the second
-key was given, so that the test fails there.
+**Issues** lists mistakes, which the toolbar counts:
+
+- A signal read in a component's body, outside any binding, is read once
+  as the component is made and never again: the issue says where. Read it
+  in a function given to the element, or with `Peek` or `ui.Untrack` on
+  purpose. Windows with developer tools log each place once.
+- A `ui.Watch` or `ui.Effect` whose first run read no signal depends on
+  nothing, and never runs again: the issue says where it was made. It is
+  what a compute returning on a plain Go value before reading a signal
+  does (`if !dragging { return }`); read the signal first, or keep the
+  value in a signal.
+- Two elements under one parent given the same `Key`: automation finds
+  one of them by it.

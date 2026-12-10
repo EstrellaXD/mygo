@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 func TestViewport(t *testing.T) {
@@ -84,8 +84,7 @@ func TestRowMetrics(t *testing.T) {
 	if _, _, ok := term.RowMetrics(); ok {
 		t.Error("RowMetrics: ok before a view drew it")
 	}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
-	tt.Frame()
+	newTester(func() { View(term).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, 400, 200)
 	h, top, ok := term.RowMetrics()
 	if !ok || h <= 0 || top < 0 {
 		t.Errorf("RowMetrics = %v, %v, %v", h, top, ok)

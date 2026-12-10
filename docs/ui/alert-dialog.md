@@ -2,38 +2,45 @@
 
 <!-- preview alert-dialog 240 -->
 
-`ui.AlertDialog` asks about something important over the window while a
-`*bool` is true, as AppKit's alerts: a title, a message, and buttons, the
-last of which is the default, in the accent color, with the focus, which
-Enter clicks. Escape closes the alert choosing no button, as canceling does,
-whatever the buttons say, in any language; a click outside the alert does
-nothing. It returns the index of the button clicked, in the frame it is,
-which closes the alert, `ui.AlertDismissed` in the frame Escape closes it,
-and -1 otherwise.
+`ui.AlertDialog` asks about something important over the dimmed window
+while a `*ui.Signal[bool]` is true: a title, an optional message, and
+`ui.AlertButton` buttons. The last button that is not `Destructive` is
+the default, in the accent color, with the focus, so Enter clicks it.
+Clicking a button closes the alert and runs its `OnClick`. Escape closes
+the alert without choosing a button; a press outside the alert does
+nothing.
 
 ```go
-if ui.Button(c, "Delete").Clicked() {
-	app.asking = true
-}
-switch ui.AlertDialog(c, &app.asking, "Delete “Notes”?", "You can't undo this.", "Cancel", "Delete") {
-case 1:
-	app.delete()
-}
+asking := ui.NewSignal(false)
+
+ui.Button("Move to Trash").OnClick(func() { asking.Set(true) })
+ui.AlertDialog(asking, "Move “Notes” to the Trash?", "You can put it back from the Trash.",
+	ui.AlertButton{Label: "Cancel"},
+	ui.AlertButton{Label: "Move to Trash", OnClick: trash},
+)
 ```
 
-An alert that must be answered stays open by setting the `*bool` back to
-true as Escape dismisses it:
+For a dialog with your own content, use a [dialog](dialog.md); for a
+choice the user can undo, act at once and offer Undo in a
+[toast](toast.md).
+
+## Destructive actions
+
+Set `Destructive: true` on an `AlertButton` for an action that deletes
+data or cannot be undone. A destructive button shows its label in
+`s.Palette.Danger` and is never made the default: the last non-destructive
+button, such as Cancel, takes the accent look and the initial focus so
+Enter keeps the data. Color alone tells nothing to assistive technology:
+name the button after what it does, such as `"Delete"` rather than `"OK"`.
 
 ```go
-if ui.AlertDialog(c, &app.updating, "Update required", "Restart to finish updating.", "Restart") == ui.AlertDismissed {
-	app.updating = true
-}
+ui.AlertDialog(asking, "Delete “Notes”?", "You can't undo this.",
+	ui.AlertButton{Label: "Cancel"},
+	ui.AlertButton{Label: "Delete", Destructive: true, OnClick: deleteNote},
+)
 ```
-
-For a dialog of your own content, use a [dialog](dialog.md); for a choice
-the user can undo, act at once and offer it in a [toast](toast.md).
 
 ## Accessibility
 
-Assistive technology sees an alert dialog named by its title and described
-by its message, with the focus on its default button.
+Assistive technology sees an alert dialog named by its title and
+described by its message, with nothing behind it while it shows.

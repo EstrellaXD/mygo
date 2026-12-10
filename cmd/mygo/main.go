@@ -23,21 +23,25 @@ Commands:
 
 	init [dir]           create a new project (Go + TypeScript frontend built with Vite)
 	install-skills [dir] install or update the bundled MyGo agent skills
-	vet [dir]           run Go vet and check native UI build lifetimes
-	migrate-ui [dir]     preview or apply the checked UI value API migration
+	vet [dir]            run Go vet and check the native UI
+	migrate-ui [dir]     rewrite native UI of before 1.0 toward 1.0 (-write to apply)
 	generate             write the typed TypeScript client for bound Go services,
 	                     and the accessors of the app's catalogs of messages
 	i18n check [dir]     check the app's catalogs of messages
 	dev                  run a development build with live reload
 	build                build production apps (a .app and a .dmg on macOS)
+	native <command>     make, check, call and build native modules in Swift,
+	                     Kotlin, Rust or Zig, experimental (mygo native help)
 	keygen               create the key pair that signs updates
+	devices              list the simulators, emulators and devices mygo dev -device takes
+	publish              upload a build to the App Store or Google Play
 	doctor               check that the development environment is ready
 	version              print the MyGo version
 
 Run "mygo <command> -h" for the flags of a command.
 `
 
-const version = "0.7.4"
+const version = "1.0.0-beta.10"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -51,7 +55,7 @@ func main() {
 	}
 	// Ctrl+C leaves the line of a step in progress, not its spinner. mygo dev
 	// stops its app first.
-	if cmd == "build" || cmd == "generate" || cmd == "gen" || cmd == "init" {
+	if cmd == "build" || cmd == "native" || cmd == "generate" || cmd == "gen" || cmd == "init" || cmd == "publish" {
 		go func() {
 			sig := make(chan os.Signal, 1)
 			signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -67,7 +71,7 @@ func main() {
 	case "install-skills":
 		err = runInstallSkills(args)
 	case "vet":
-		err = runVetUI(args)
+		err = runVet(args)
 	case "migrate-ui":
 		err = runMigrateUI(args)
 	case "generate", "gen":
@@ -78,8 +82,14 @@ func main() {
 		err = runI18n(args)
 	case "build":
 		err = runBuild(args)
+	case "native":
+		err = runNative(args)
 	case "doctor":
 		err = runDoctor(args)
+	case "devices":
+		err = runDevices(args)
+	case "publish":
+		err = runPublish(args)
 	case "keygen":
 		err = runKeygen(args)
 	case "sign-uninstaller": // run by makensis, see uninstallerSigning

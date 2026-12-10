@@ -1,270 +1,157 @@
 package ui
 
-import (
-	"runtime"
-	"time"
-)
+import "github.com/egoist/mygo/style"
 
-// OutlineState is the state of an Outline or an OutlineTable: its rows, as
-// a List's, and the items that are open, showing their children. The rows'
-// keys are the items, of type K, so that their place, choice and state
-// follow them as items open and close above them.
-//
-//	type app struct {
-//		files ui.OutlineState[string] // paths
-//		file  int
-//	}
-//
-//	app.files.List.Selected = &app.file
-type OutlineState[K comparable] struct {
-	// List is the state of the rows: their place, and how they are chosen,
-	// as a List's. Its Key is the rows' items; a Selection takes them, of
-	// type K.
-	List ListState
-	// Open holds the items showing their children.
-	Open Selection[K]
-	// Indent is the width in DIPs each level adds before a row's arrow,
-	// the theme's Space(4) when zero. It must not be negative.
-	Indent float32
-	rows   []outlineRow[K]
+// outlineCellStyle lays out the first cell of an OutlineTable's rows: the
+// indentation and the arrow before the cell's content.
+func outlineCellStyle() style.Attr {
+	return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(4))
 }
 
-// outlineRow is a row of an outline: its item, how deep it is, the row of
-// its parent (-1 for the items at the top), and whether it has children.
-type outlineRow[K comparable] struct {
-	item   K
-	depth  int
-	parent int
-	branch bool
+// OutlineTableElement is an OutlineTable.
+type OutlineTableElement[T any, K comparable] struct {
+	Element
+	table *TableElement[treeEntry[T], K]
+	tree  *treeModel[T, K]
 }
 
-// Rows returns how many rows the outline shows: its items at the top, and
-// the children of those open, in the last frame.
-func (s *OutlineState[K]) Rows() int { return len(s.rows) }
-
-// Item returns the item row i shows, in the last frame.
-func (s *OutlineState[K]) Item(row int) K { return s.rows[row].item }
-
-// Depth returns how deep the item of row i is: 0 for the items at the top.
-func (s *OutlineState[K]) Depth(row int) int { return s.rows[row].depth }
-
-// flatten lists the rows the outline shows: roots, and the children of
-// the items open.
-func (s *OutlineState[K]) flatten(roots []K, children func(K) []K) {
-	if !(s.Indent >= 0) {
-		panic("ui: an OutlineState's Indent must not be negative")
-	}
-	s.rows = s.rows[:0]
-	var walk func(items []K, depth, parent int)
-	walk = func(items []K, depth, parent int) {
-		for _, item := range items {
-			kids := children(item)
-			s.rows = append(s.rows, outlineRow[K]{item: item, depth: depth, parent: parent, branch: kids != nil})
-			if kids != nil && s.Open.Has(item) {
-				walk(kids, depth+1, len(s.rows)-1)
-			}
-		}
-	}
-	walk(roots, 0, -1)
-}
-
-// setOpen opens or closes an item, and with all its children's children.
-func (s *OutlineState[K]) setOpen(item K, open, all bool, children func(K) []K) {
-	if open {
-		s.Open.Add(item)
-	} else {
-		s.Open.Remove(item)
-	}
-	if all {
-		for _, kid := range children(item) {
-			if children(kid) != nil {
-				s.setOpen(kid, open, true, children)
-			}
-		}
-	}
-}
-
-// Outline creates a list of items in a tree, as AppKit's outline view and
-// SwiftUI's List of children: roots at the top, and below each item open
-// its children, indented, which children returns, nil for an item without
-// any. A click on an item's arrow opens or closes it, with all its
-// children's children with Option (Alt). row builds the content of an
-// item's row, after its arrow; Gap, Padding and the rest are a List's.
+// OutlineTable returns a tree of items in a Table's columns, as AppKit's
+// outline view and Finder's list view: roots, and the children children
+// gives of an item, those of an item expanded showing under it. The first
+// column shows the arrows, indented as the items are deep, before what
+// cell makes; the columns are a table's, which the user resizes and,
+// with Sort, sorts: sort roots and children as the order says. Only the
+// rows in view are made, as a Table's.
 //
-// The outline builds only the rows in view, as a List does, so trees of
-// any size are as fast as small ones. With s.List.Selected or Selection,
-// rows are chosen as a List's, and while the outline has the focus, Right
-// opens the item chosen or goes to its first child, and Left closes it or
-// goes to its parent, with Option on macOS and Shift elsewhere, as in GTK,
-// opening and closing all inside.
+// The keys, the arrows and Expanded are a Tree's: Right and Left expand
+// and collapse the item chosen, or go to its first child and its parent,
+// all inside it with Option on macOS, Shift elsewhere.
 //
-//	app.files.List.Selected = &app.file
-//	ui.Outline(c, &app.files, []string{"/"}, func(dir string) []string {
-//		return app.children[dir] // nil for files
-//	}, func(path string) {
-//		ui.Text(c, filepath.Base(path))
-//	}).Grow(1)
-func coreOutline[K comparable](c *context, s *OutlineState[K], roots []K, children func(K) []K, row func(item K)) *node {
-	e := coreScroll(c)
-	e.widget, e.role = "Outline", RoleTree
-	s.flatten(roots, children)
-	s.List.Key = func(i int) any { return s.rows[i].item }
-	buildList(c, e, e, &s.List, len(s.rows), func(i int) {
-		r := coreRow(c).AlignItems(Center).Gap(c.theme.Space(1)).Padding(c.theme.Space(1), c.theme.Space(2))
-		r.Role(RoleNone)
-		r.Children(func() { s.prefix(c, i, children, func() { row(s.rows[i].item) }) })
-	}, treeList)
-	e.afterInput(func() { s.keys(e, children) })
-	return e
-}
-
-// OutlineTable creates an outline whose rows are a Table's, as AppKit's
-// outline view with columns: the first of columns shows the items' arrows,
-// indented as they are deep, before what cell builds. It takes the
-// columns, the sort and the keys of a Table, and those of an Outline.
-//
-//	ui.OutlineTable(c, &app.files, cols, roots, children, func(path string, col int) {
-//		switch col {
-//		case 0:
-//			ui.Text(c, filepath.Base(path)).SingleLine()
-//		case 1:
-//			ui.Text(c, app.size(path))
-//		}
-//	})
-func coreOutlineTable[K comparable](c *context, s *OutlineState[K], columns []TableColumn, roots []K, children func(K) []K, cell func(item K, col int)) *node {
-	s.flatten(roots, children)
-	s.List.Key = func(i int) any { return s.rows[i].item }
-	e := table(c, &s.List, columns, len(s.rows), func(i, col int) {
-		if col != 0 {
-			cell(s.rows[i].item, col)
+//	cols := []ui.TableColumn{{Title: "Name", Sortable: true}, {Title: "Size", Width: 90, Align: s.End}}
+//	ui.OutlineTable(roots, func(f *File) string { return f.Path }, func(f *File) []*File { return f.Kids }, cols,
+//		func(f *File, col int) {
+//			switch col {
+//			case 0:
+//				ui.Text(f.Name)
+//			case 1:
+//				ui.Text(f.Size())
+//			}
+//		}).Select(app.chosen)
+func OutlineTable[T any, K comparable, V ListValue[T]](roots V, key func(T) K, children func(T) []T, columns []TableColumn, cell func(item T, col int)) *OutlineTableElement[T, K] {
+	key = hashableKey(key)
+	c := cur()
+	o := &OutlineTableElement[T, K]{}
+	// mounting is the row whose cells are being made, for the first to
+	// make its arrow.
+	var mounting *vrow[treeEntry[T], K]
+	o.table = Table([]treeEntry[T](nil), func(en treeEntry[T]) K { return key(en.item) }, columns, func(en treeEntry[T], col int) {
+		if col > 0 {
+			cell(en.item, col)
 			return
 		}
-		s.prefix(c, i, children, func() { cell(s.rows[i].item, 0) })
-	}, treeTableList)
-	e.afterInput(func() { s.keys(e, children) })
-	return e
-}
-
-// prefix builds the indentation and the arrow of row i, then content, and
-// tells assistive technology how deep the row is and whether it is open.
-func (s *OutlineState[K]) prefix(c *context, i int, children func(K) []K, content func()) {
-	t := c.theme
-	r := s.rows[i]
-	open := r.branch && s.Open.Has(r.item)
-	// The list's element holding the row is the tree's item.
-	var item *node
-	for p := c.parent; p != nil; p = p.parent {
-		if p.listRow {
-			item = p
-			p.level, p.expandable, p.expanded = r.depth+1, r.branch, open
-			break
-		}
-	}
-	if r.depth > 0 {
-		indent := s.Indent
-		if indent == 0 {
-			indent = t.Space(4)
-		}
-		coreBox(c).Width(float32(r.depth) * indent).Shrink(0)
-	}
-	arrow := coreBox(c).Size(t.Space(4), t.Space(4)).Shrink(0).Role(RoleNone)
-	if r.branch {
-		arrow.flags |= flagClickable | flagKeepFocus
-		arrow.afterInput(func() {
-			toggle := arrow.Clicked()
-			if item != nil && item.st.expand != 0 {
-				// Assistive technology opening or closing it.
-				toggle = (item.st.expand > 0) != open
-				item.st.expand = 0
-				c.rt.consumed = true
-			}
-			if toggle {
-				s.setOpen(r.item, !open, arrow.ClickModifiers()&Alt != 0, children)
-				s.closed(i, open)
-				open = !open
-				if item != nil {
-					item.expanded = open
-				}
-			}
-
+		r := mounting
+		Row().Style(outlineCellStyle()).Children(func() {
+			o.tree.start(r)
+			cell(en.item, 0)
 		})
-		turn := arrow.Animate("open", 90*b2f(open), 150*time.Millisecond)
-		rtl := arrow.rtl()
-		arrow.Draw(func(p *Painter, rect Rect) {
-			p.StrokePath(disclosurePath(rect, turn, rtl), 1.5, arrowColor(t, item))
-		})
+	})
+	o.Element = o.table.Element
+	rows := o.table.Rows
+	mount := rows.v.mount
+	rows.v.mount = func(r *vrow[treeEntry[T], K]) {
+		mounting = r
+		mount(r)
 	}
-	content()
+	o.tree = newTreeModel(c, rows, listReader[T](roots), key, children)
+	return o
 }
 
-// closed moves the choice to row i as it closes, from a row inside it,
-// which no longer shows.
-func (s *OutlineState[K]) closed(i int, wasOpen bool) {
-	sel := s.List.cursor()
-	if !wasOpen || sel == nil || *sel <= i {
-		return
-	}
-	for p := *sel; p >= 0; p = s.rows[p].parent {
-		if p == i {
-			s.List.frame.choose(i)
-			return
-		}
-	}
+// Expanded makes set the keys of the items expanded, as a Tree's
+// Expanded does.
+func (o *OutlineTableElement[T, K]) Expanded(set *Set[K]) *OutlineTableElement[T, K] {
+	o.tree.expanded.Set(set)
+	return o
 }
 
-// keys opens and closes the item chosen with Right and Left while the
-// outline has the focus, or moves to its first child or its parent.
-func (s *OutlineState[K]) keys(owner *node, children func(K) []K) {
-	sel := s.List.cursor()
-	if sel == nil {
-		return
-	}
-	// Right opens, toward where the rows' content goes; Left right to
-	// left.
-	back, forth := owner.arrows()
-	right, left := owner.Shortcut(0, forth), owner.Shortcut(0, back)
-	allRight, allLeft := owner.Shortcut(allMod, forth), owner.Shortcut(allMod, back)
-	i := *sel
-	if i < 0 || i >= len(s.rows) {
-		return
-	}
-	r := s.rows[i]
-	open := r.branch && s.Open.Has(r.item)
-	f := &s.List.frame
-	switch {
-	case (right || allRight) && r.branch && (!open || allRight):
-		s.setOpen(r.item, true, allRight, children)
-	case right && open && i+1 < len(s.rows) && s.rows[i+1].parent == i:
-		f.choose(i + 1)
-	case (left || allLeft) && open:
-		s.setOpen(r.item, false, allLeft, children)
-	case (left || allLeft) && r.parent >= 0:
-		f.choose(r.parent)
-	}
+// Indent sets how far each level is indented, 16 DIPs by default.
+func (o *OutlineTableElement[T, K]) Indent(px float32) *OutlineTableElement[T, K] {
+	o.tree.indent = max(px, 0)
+	return o
 }
 
-// allMod opens and closes all inside an item with the arrows: Option on
-// macOS, Shift elsewhere, as in GTK, where Alt and the arrows go back and
-// forward.
-var allMod = func() Modifiers {
-	if runtime.GOOS == "darwin" {
-		return Alt
-	}
-	return Shift
-}()
-
-// arrowColor is the color of the arrow of an item of a tree: muted, or
-// the accent's text on the item chosen.
-func arrowColor(t *Theme, item *node) Color {
-	if item != nil && item.checked == 2 {
-		return t.AccentText
-	}
-	return t.TextMuted
+// Prefix makes the start of the first column's cells with fn, in place
+// of the indentation and the arrow, as a Tree's Prefix does.
+func (o *OutlineTableElement[T, K]) Prefix(fn func(r TreeRow)) *OutlineTableElement[T, K] {
+	o.tree.prefix = fn
+	return o
 }
 
-// rotate returns a function turning points around (cx, cy) by deg degrees
-// clockwise.
-func rotate(cx, cy, deg float32) func(x, y float32) (float32, float32) {
-	sin, cos := sincos(deg)
-	return func(x, y float32) (float32, float32) { return cx + x*cos - y*sin, cy + x*sin + y*cos }
+// Sort sets the order the rows are sorted in, as a Table's Sort does:
+// sort roots and children as it says.
+func (o *OutlineTableElement[T, K]) Sort(order *Signal[SortOrder]) *OutlineTableElement[T, K] {
+	o.table.Sort(order)
+	return o
+}
+
+// Select lets the user choose an item, as a List's Select does.
+func (o *OutlineTableElement[T, K]) Select(sel *Signal[K]) *OutlineTableElement[T, K] {
+	o.table.Select(sel)
+	return o
+}
+
+// SelectMany lets the user choose several items, as a List's SelectMany
+// does.
+func (o *OutlineTableElement[T, K]) SelectMany(set *Set[K]) *OutlineTableElement[T, K] {
+	o.table.SelectMany(set)
+	return o
+}
+
+// CellSelect makes the outline choose a block of cells, as a Table's
+// CellSelect does, among the items SelectMany chooses, given first. Left
+// and Right stay the outline's: they expand and collapse the item chosen,
+// and leave the columns as they are.
+func (o *OutlineTableElement[T, K]) CellSelect(cells *Signal[ColumnRange]) *OutlineTableElement[T, K] {
+	o.table.outline = true
+	o.table.CellSelect(cells)
+	return o
+}
+
+// OnActivate runs fn with an item double clicked, or chosen when Enter
+// is pressed.
+func (o *OutlineTableElement[T, K]) OnActivate(fn func(item T)) *OutlineTableElement[T, K] {
+	o.table.OnActivate(func(en treeEntry[T]) { fn(en.item) })
+	return o
+}
+
+// RowLabel names the items, as a List's RowLabel does.
+func (o *OutlineTableElement[T, K]) RowLabel(fn func(T) string) *OutlineTableElement[T, K] {
+	o.table.RowLabel(func(en treeEntry[T]) string { return fn(en.item) })
+	return o
+}
+
+// RowHeight gives every row the height h, 28 by default; 0 measures them.
+func (o *OutlineTableElement[T, K]) RowHeight(h float32) *OutlineTableElement[T, K] {
+	o.table.RowHeight(h)
+	return o
+}
+
+// KeepOffset keeps the table where it is scrolled as its items change,
+// while v is true, rather than with the item at its top, as a List's
+// KeepOffset does.
+func (o *OutlineTableElement[T, K]) KeepOffset[V BoolValue](v V) *OutlineTableElement[T, K] {
+	o.table.KeepOffset(v)
+	return o
+}
+
+// Style sets the element's style, as Element.Style does.
+func (o *OutlineTableElement[T, K]) Style(attrs ...style.Attr) *OutlineTableElement[T, K] {
+	o.Element.Style(attrs...)
+	return o
+}
+
+// Label names the element for assistive technology, as Element.Label
+// does.
+func (o *OutlineTableElement[T, K]) Label[V StringValue](v V) *OutlineTableElement[T, K] {
+	o.Element.Label(v)
+	return o
 }

@@ -35,6 +35,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,6 +44,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/internal/update"
 	"github.com/egoist/mygo/plugins/updater/internal/frontend"
 )
 
@@ -78,10 +80,10 @@ type Options struct {
 var Plugin = New(Options{})
 
 // New returns the plugin with options. Use one of them only.
-func New(opts Options) mygo.Plugin { return newPlugin(opts, openWindow) }
+func New(opts Options) mygo.Plugin { return newPlugin(opts, func(s *session) { openNative(s) }) }
 
 func init() {
-	// Package native shows the window in native UI.
+	// The bridge makes the plugin for windows of other packages too.
 	frontend.Plugin = func(opts any, open frontend.Open) mygo.Plugin {
 		return newPlugin(opts.(Options), func(s *session) { open(s) })
 	}
@@ -91,8 +93,7 @@ func init() {
 func newPlugin(opts Options, open func(*session)) mygo.Plugin {
 	u := newUpdater(opts, open)
 	return mygo.Plugin{
-		Name:    "updater",
-		Service: &service{u},
+		Name: "updater",
 		Setup: func() error {
 			if err := checkStrings(opts.Strings); err != nil {
 				return err
@@ -110,7 +111,8 @@ func newPlugin(opts Options, open func(*session)) mygo.Plugin {
 // or a button: the update window shows right away, says when the app is up
 // to date or the check failed, and shows updates the user skipped. It
 // returns at once; while a check is under way it brings its window to the
-// front.
+// front, and while the window offers an update it checks again first, so
+// that it offers a newer version that came out since.
 func CheckForUpdates() {
 	u := used()
 	go u.begin(true)
@@ -185,7 +187,21 @@ func AvailableVersion() string {
 // SetAutomaticChecks or SetAutomaticDownloads. A preferences page that shows
 // AutomaticChecks, AutomaticDownloads or LastCheck reads them again. It
 // returns a function that removes fn.
-func OnChange(fn func()) (off func()) { return used().onChange(fn) }
+func OnChange(fn func()) (off func()) {
+	u := used()
+	return u.add(&u.changes, fn)
+}
+
+// OnInstalled calls fn on the main thread once an update is installed,
+// whether the user installed it or it was installed in the background
+// (AutomaticDownloads), before the app relaunches into it. On Windows and
+// Linux the app's executable is then the new version's; on macOS the new
+// version is staged until the app quits. It returns a function that
+// removes fn.
+func OnInstalled(fn func()) (off func()) {
+	u := used()
+	return u.add(&u.installs, fn)
+}
 
 // active is the plugin that was used.
 var active atomic.Pointer[updater]
@@ -263,8 +279,10 @@ type updater struct {
 	mu       sync.Mutex
 	file     string // "" when the state cannot be saved
 	state    state
-	// changes are the functions of OnChange, in the order they were added.
-	changes []*func()
+	// changes are the functions of OnChange, and installs those of
+	// OnInstalled, in the order they were added.
+	changes  []*func()
+	installs []*func()
 	// running is set once the app is ready and can update itself: only
 	// then are checks scheduled.
 	running bool
@@ -328,10 +346,17 @@ func (u *updater) load() {
 		}
 		u.mu.Lock()
 		defer u.mu.Unlock()
-		u.file = filepath.Join(dir, stateFile)
-		if data, err := os.ReadFile(u.file); err == nil {
+		file := filepath.Join(dir, stateFile)
+		data, err := os.ReadFile(file)
+		switch {
+		case err == nil:
 			_ = json.Unmarshal(data, &u.state) // a damaged file is ignored
+		case !errors.Is(err, fs.ErrNotExist):
+			// One that cannot be read is not saved over, which would lose
+			// the version the user skipped: the state stays in memory.
+			return
 		}
+		u.file = file
 	})
 }
 
@@ -349,14 +374,20 @@ func (u *updater) update(fn func(*state)) {
 		changes = slices.Clone(u.changes)
 	}
 	u.mu.Unlock()
-	if len(changes) > 0 {
-		// From a goroutine of its own: no caller waits for the main thread.
-		go runOnMain(func() {
-			for _, fn := range changes {
-				(*fn)()
-			}
-		})
+	call(changes)
+}
+
+// call calls fns on the main thread, from a goroutine of its own: no
+// caller waits for the main thread.
+func call(fns []*func()) {
+	if len(fns) == 0 {
+		return
 	}
+	go runOnMain(func() {
+		for _, fn := range fns {
+			(*fn)()
+		}
+	})
 }
 
 // save writes the state file. u.mu is held.
@@ -373,15 +404,17 @@ func (u *updater) save() {
 	}
 }
 
-func (u *updater) onChange(fn func()) (off func()) {
+// add adds fn to the functions fns, which u.mu guards, and returns a
+// function that removes it.
+func (u *updater) add(fns *[]*func(), fn func()) (off func()) {
 	p := &fn
 	u.mu.Lock()
-	u.changes = append(u.changes, p)
+	*fns = append(*fns, p)
 	u.mu.Unlock()
 	return func() {
 		u.mu.Lock()
 		defer u.mu.Unlock()
-		u.changes = slices.DeleteFunc(u.changes, func(q *func()) bool { return q == p })
+		*fns = slices.DeleteFunc(*fns, func(q *func()) bool { return q == p })
 	}
 }
 
@@ -455,7 +488,7 @@ func (u *updater) begin(user bool) {
 	u.mu.Lock()
 	if s := u.session; s != nil {
 		u.mu.Unlock()
-		if user {
+		if user && !s.recheck() {
 			s.promote()
 		}
 		return
@@ -546,9 +579,7 @@ func (u *updater) run(s *session) {
 			return
 		}
 	}
-	s.set(t.availableView(r, automatic))
-	s.show()
-	resp := s.wait()
+	r, resp := u.offer(s, r, automatic)
 	if resp.action == actionClose {
 		return
 	}
@@ -560,8 +591,56 @@ func (u *updater) run(s *session) {
 		}
 	})
 	if resp.action == actionInstall {
+		// A newer version may have come out while the window was open.
+		s.set(t.checkingView())
+		r = u.recheck(s, r)
+		if s.ctx.Err() != nil {
+			return // canceled
+		}
 		u.install(s, r)
 	}
+}
+
+// offer shows the window offering r and waits for the user's response.
+// CheckForUpdates meanwhile checks again, and a newer version found takes
+// the place of r. It returns the release offered last.
+func (u *updater) offer(s *session, r *release, automatic bool) (*release, response) {
+	t := s.t
+	// Offering before the window shows the offer: CheckForUpdates as soon
+	// as it does checks again, rather than only bringing it to the front.
+	s.setOffering(true)
+	defer s.setOffering(false)
+	s.set(t.availableView(r, automatic))
+	s.show()
+	for {
+		select {
+		case resp := <-s.responses:
+			return r, resp
+		case <-s.rechecks:
+			if newer := u.recheck(s, r); newer != r {
+				r = newer
+				s.set(t.availableView(r, automatic))
+			}
+			s.promote()
+		case <-s.ctx.Done():
+			return r, response{action: actionClose}
+		}
+	}
+}
+
+// recheck checks for updates again while the window offers r, and returns
+// the newer release it finds, else r: when the check fails, finds nothing
+// newer or is canceled, r stays.
+func (u *updater) recheck(s *session, r *release) *release {
+	found, err := check(s.ctx)
+	if err != nil || found == nil || s.ctx.Err() != nil {
+		return r
+	}
+	if update.Compare(found.version, r.version) > 0 {
+		r = found
+	}
+	u.checked(nil, r.version, true)
+	return r
 }
 
 // install downloads and installs r, showing its progress when the window
@@ -589,7 +668,9 @@ func (u *updater) install(s *session, r *release) {
 	}
 	u.mu.Lock()
 	u.installed = r
+	installs := slices.Clone(u.installs)
 	u.mu.Unlock()
+	call(installs)
 	if s.User() || s.isShown() {
 		u.offerRelaunch(s, r)
 	}

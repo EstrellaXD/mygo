@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64)
 
 package linux
 
@@ -16,7 +16,6 @@ import (
 	"github.com/ebitengine/purego"
 
 	"github.com/egoist/mygo/internal/platform"
-	"github.com/egoist/mygo/transfer"
 )
 
 var (
@@ -29,7 +28,10 @@ var (
 
 func initSystemCallbacks() {
 	cbThemeChanged = purego.NewCallback(func(a, b, data ptr) { theBackend.h.ThemeChanged() })
-	cbMonitorsChanged = purego.NewCallback(func(display, monitor, data ptr) { theBackend.h.DisplaysChanged() })
+	// items-changed of the display's list of monitors.
+	cbMonitorsChanged = purego.NewCallback(func(list ptr, position, removed, added uint32, data ptr) {
+		theBackend.h.DisplaysChanged()
+	})
 	cbPortalSignal = purego.NewCallback(portalSignal)
 	cbPowerSignal = purego.NewCallback(func(conn, sender, path, iface, signal, params, data ptr) {
 		child := gVariantGetChildValue(params, 0)
@@ -42,15 +44,7 @@ func initSystemCallbacks() {
 		theBackend.h.PowerEvent(event)
 	})
 	cbNotification = purego.NewCallback(func(conn, sender, path, iface, signal, params, data ptr) {
-		if goStr(signal) != "ActionInvoked" {
-			return
-		}
-		child := gVariantGetChildValue(params, 0)
-		dbusID := gVariantGetUint32(child)
-		gVariantUnref(child)
-		if id, ok := notifications[dbusID]; ok {
-			theBackend.h.NotificationClicked(id)
-		}
+		notificationSignal(goStr(signal), params)
 	})
 	// The network-changed signal of GNetworkMonitor (network.go).
 	cbNetworkChanged = purego.NewCallback(func(monitor, available, data ptr) {
@@ -60,13 +54,20 @@ func initSystemCallbacks() {
 	settings := gtkSettingsGetDefault()
 	connect(settings, "notify::gtk-theme-name", cbThemeChanged, 0)
 	connect(settings, "notify::gtk-font-name", cbThemeChanged, 0) // Theme.UIFont
+	// The button layout GTK 3 had where GTK 4 has close alone, before
+	// any window or listener of the layout.
+	followButtonLayout(settings)
 	connect(settings, "notify::gtk-decoration-layout", cbDecorationLayout, 0)
 	connect(settings, "notify::gtk-application-prefer-dark-theme", cbThemeChanged, 0)
 	connect(settings, "notify::gtk-enable-animations", cbThemeChanged, 0) // Theme.Preferences
 	watchPortalSettings()
 	if d := gdkDisplayGetDefault(); d != 0 {
-		connect(d, "monitor-added", cbMonitorsChanged, 0)
-		connect(d, "monitor-removed", cbMonitorsChanged, 0)
+		connect(gdkDisplayGetMonitors(d), "items-changed", cbMonitorsChanged, 0)
+		// The pointing devices (Theme.Preferences).
+		if seat := gdkDisplayGetDefaultSeat(d); seat != 0 {
+			connect(seat, "device-added", cbThemeChanged, 0)
+			connect(seat, "device-removed", cbThemeChanged, 0)
+		}
 	}
 }
 
@@ -104,81 +105,20 @@ func pngFromPixbuf(pix ptr) []byte {
 	return out
 }
 
-// Clipboard.
-
-type clipboard struct{}
-
-func clip() ptr {
-	cb := gtkClipboardGet(gdkAtomIntern(cs("CLIPBOARD"), false))
-	if !clipboardConnected {
-		connect(cb, "owner-change", cbClipboardOwner, 0)
-		clipboardConnected = true
-	}
-	return cb
-}
-
-func (clipboard) ReadText() string        { return takeStr(gtkClipboardWaitForText(clip())) }
-func (c clipboard) WriteText(text string) { _ = c.WriteData(transfer.TextData(text), nil) }
-
-func (clipboard) ReadHTML() string {
-	sd := gtkClipboardWaitForContents(clip(), gdkAtomIntern(cs("text/html"), false))
-	if sd == 0 {
-		return ""
-	}
-	defer gtkSelectionDataFree(sd)
-	n := gtkSelectionDataGetLength(sd)
-	data := gtkSelectionDataGetData(sd)
-	if n <= 0 || data == 0 {
-		return ""
-	}
-	return string(unsafe.Slice(*(**byte)(unsafe.Pointer(&data)), n))
-}
-
-func (c clipboard) WriteHTML(markup string) {
-	_ = c.WriteData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.HTML, []byte(markup)), transfer.Bytes(transfer.Text, []byte(markup)))), nil)
-}
-
-func (clipboard) ReadImage() []byte {
-	pix := gtkClipboardWaitForImage(clip())
-	if pix == 0 {
-		return nil
-	}
-	defer gObjectUnref(pix)
-	return pngFromPixbuf(pix)
-}
-
-func (c clipboard) WriteImage(png []byte) error {
-	pix, err := pixbufFromPNG(png)
-	if err != nil {
-		return err
-	}
-	defer gObjectUnref(pix)
-	return c.WriteData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, png))), nil)
-}
-
-func (clipboard) Clear() { gtkClipboardClear(clip()) }
-
-func (clipboard) AvailableFormats() []string {
-	var atoms ptr
-	var n int32
-	if !gtkClipboardWaitForTargets(clip(), &atoms, &n) || atoms == 0 {
-		return nil
-	}
-	defer gFree(atoms)
-	out := make([]string, 0, n)
-	for i := range int(n) {
-		out = append(out, takeStr(gdkAtomName(field[ptr](atoms, uintptr(i)*8))))
-	}
-	return out
-}
-
 // Shell.
 
 type shell struct{}
 
+// launch opens uri in its default application, with the display's launch
+// context, which gives it startup notification or the activation token that
+// lets it take the focus: GNOME shows an app that has none behind, and
+// tells in a notification that it is ready.
 func launch(uri string) error {
+	loadLaunch()
+	ctx := gdkDisplayGetAppLaunchContext(gdkDisplayGetDefault())
+	defer gObjectUnref(ctx)
 	var gerr ptr
-	if !gAppInfoLaunchDefaultForURI(cs(uri), 0, &gerr) {
+	if !gAppInfoLaunchDefaultForURI(cs(uri), ctx, &gerr) {
 		return gErr(gerr)
 	}
 	return nil
@@ -195,11 +135,32 @@ func (shell) OpenPath(path string) error    { return launch(fileURI(path)) }
 
 func (s shell) ShowItemInFolder(path string) {
 	uri := fileURI(path)
-	uris := gVariantNewArray(gVariantTypeNew(cs("s")), unsafe.Pointer(&[]ptr{gVariantNewString(cs(uri))}[0]), 1)
-	params := tuple(uris, gVariantNewString(cs("")))
+	str := gVariantTypeNew(cs("s"))
+	uris := gVariantNewArray(str, unsafe.Pointer(&[]ptr{gVariantNewString(cs(uri))}[0]), 1)
+	gVariantTypeFree(str) // the array has its own
+	ctx, id := folderStartup()
+	defer gObjectUnref(ctx)
+	params := tuple(uris, gVariantNewString(cs(id)))
 	if _, err := dbusCall("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1", "ShowItems", params, ""); err != nil {
+		if id != "" {
+			gAppLaunchContextLaunchFailed(ctx, cs(id))
+		}
 		_ = s.OpenPath(filepath.Dir(path))
 	}
+}
+
+// folderStartup returns a launch context of the display and the startup ID
+// it gives the application that opens folders, which the file manager takes
+// to show its window in front, as an X11 startup notification or a Wayland
+// activation token; "" where no application opens folders.
+func folderStartup() (ctx ptr, id string) {
+	loadLaunch()
+	ctx = gdkDisplayGetAppLaunchContext(gdkDisplayGetDefault())
+	if info := gAppInfoGetDefaultForType(cs("inode/directory"), false); info != 0 {
+		id = takeStr(gAppLaunchContextGetStartupID(ctx, info, 0))
+		gObjectUnref(info)
+	}
+	return ctx, id
 }
 
 func (shell) TrashItem(path string) error {
@@ -212,6 +173,8 @@ func (shell) TrashItem(path string) error {
 	return nil
 }
 
+func (shell) PreviewItem(string) error { return platform.ErrUnsupported }
+
 func (shell) Beep() { gdkDisplayBeep(gdkDisplayGetDefault()) }
 
 // Screen.
@@ -223,20 +186,20 @@ func (screen) Displays() []platform.Display {
 	if d == 0 {
 		return nil
 	}
-	primary := gdkDisplayGetPrimaryMonitor(d)
-	n := int(gdkDisplayGetNMonitors(d))
-	out := make([]platform.Display, 0, n)
-	for i := range n {
-		m := gdkDisplayGetMonitor(d, int32(i))
-		var geo, work gdkRectangle
+	primary := primaryMonitor()
+	monitors, release := listModel(gdkDisplayGetMonitors(d))
+	defer release()
+	out := make([]platform.Display, 0, len(monitors))
+	for i, m := range monitors {
+		var geo gdkRectangle
 		gdkMonitorGetGeometry(m, &geo)
-		gdkMonitorGetWorkarea(m, &work)
+		work := workArea(m)
 		out = append(out, platform.Display{
 			ID:          int64(i),
 			Label:       goStr(gdkMonitorGetModel(m)),
 			Bounds:      platform.Rect{X: int(geo.X), Y: int(geo.Y), Width: int(geo.Width), Height: int(geo.Height)},
 			WorkArea:    platform.Rect{X: int(work.X), Y: int(work.Y), Width: int(work.Width), Height: int(work.Height)},
-			ScaleFactor: float64(gdkMonitorGetScaleFactor(m)),
+			ScaleFactor: gdkMonitorGetScale(m),
 			Primary:     m == primary || (primary == 0 && i == 0),
 		})
 	}
@@ -250,13 +213,61 @@ func (screen) Displays() []platform.Display {
 	return out
 }
 
-func (screen) CursorPoint() platform.Point {
+// workArea returns the part of a monitor windows go in: X11's window
+// managers say it (_NET_WORKAREA), and Wayland's compositors keep it to
+// themselves, where it is the whole monitor.
+func workArea(m ptr) gdkRectangle {
+	var r gdkRectangle
+	if theBackend != nil && theBackend.onX11 {
+		xlib.monitorWorkarea(m, &r)
+		return r
+	}
+	gdkMonitorGetGeometry(m, &r)
+	return r
+}
+
+// primaryMonitor returns the primary monitor, which X11 alone has, else
+// the first; 0 without one. It has no reference of its own.
+func primaryMonitor() ptr {
 	d := gdkDisplayGetDefault()
 	if d == 0 {
+		return 0
+	}
+	if theBackend != nil && theBackend.onX11 {
+		if m := xlib.primaryMonitor(d); m != 0 {
+			return m
+		}
+	}
+	monitors, release := listModel(gdkDisplayGetMonitors(d))
+	defer release()
+	if len(monitors) == 0 {
+		return 0
+	}
+	return monitors[0] // the display's list keeps it
+}
+
+// monitorAt returns the monitor at a point of the screen, or the primary
+// one.
+func monitorAt(x, y int) ptr {
+	monitors, release := listModel(gdkDisplayGetMonitors(gdkDisplayGetDefault()))
+	defer release()
+	for _, m := range monitors {
+		var g gdkRectangle
+		gdkMonitorGetGeometry(m, &g)
+		if x >= int(g.X) && y >= int(g.Y) && x < int(g.X+g.Width) && y < int(g.Y+g.Height) {
+			return m
+		}
+	}
+	return primaryMonitor()
+}
+
+// CursorPoint returns where the pointer is on the screen, which X11 alone
+// tells: Wayland gives no app the pointer's position outside its windows.
+func (screen) CursorPoint() platform.Point {
+	if theBackend == nil || !theBackend.onX11 {
 		return platform.Point{}
 	}
-	var x, y int32
-	gdkDeviceGetPosition(gdkSeatGetPointer(gdkDisplayGetDefaultSeat(d)), nil, &x, &y)
+	x, y, _ := xPointer()
 	return platform.Point{X: int(x), Y: int(y)}
 }
 
@@ -333,25 +344,17 @@ func (theme) UIFont() string {
 // portalColorScheme reads the desktop wide preference (1 = dark, 2 =
 // light, 0 = no preference) from the settings portal.
 func portalColorScheme() (uint32, bool) {
-	params := tuple(gVariantNewString(cs("org.freedesktop.appearance")), gVariantNewString(cs("color-scheme")))
-	res, err := portalCall(portalPath, "org.freedesktop.portal.Settings", "Read", params, "(v)")
-	if err != nil {
+	all, ok := portalSettings(appearanceSettings)
+	if !ok {
 		return 0, false
 	}
-	defer gVariantUnref(res)
-	v := gVariantGetChildValue(res, 0) // v
-	inner := gVariantGetVariant(v)     // v (the portal wraps twice)
-	gVariantUnref(v)
-	for strings.HasPrefix(goStr(gVariantGetTypeString(inner)), "v") {
-		next := gVariantGetVariant(inner)
-		gVariantUnref(inner)
-		inner = next
-	}
-	defer gVariantUnref(inner)
-	if goStr(gVariantGetTypeString(inner)) != "u" {
+	defer gVariantUnref(all)
+	v := portalSetting(all, appearanceSettings, "color-scheme", "u")
+	if v == 0 {
 		return 0, false
 	}
-	return gVariantGetUint32(inner), true
+	defer gVariantUnref(v)
+	return gVariantGetUint32(v), true
 }
 
 // doubleClick reads the double click as GTK's settings have it from the
@@ -365,10 +368,12 @@ func doubleClick() platform.DoubleClick {
 	return platform.DoubleClick{Time: time.Duration(ms) * time.Millisecond, DX: float64(distance), DY: float64(distance)}
 }
 
-// Preferences reads GTK's animations setting, and the accent, contrast
-// and text size the desktop portal gives, as GNOME's and KDE's do.
+// Preferences reads GTK's animations setting, the reduced motion, accent,
+// contrast and text size the desktop portal gives, as GNOME's and KDE's
+// do, and the seat's pointing devices.
 func (t theme) Preferences() platform.Preferences {
 	var p platform.Preferences
+	p.Pointer, p.AnyPointer, p.NoHover, p.NoAnyHover = pointingDevices()
 	settings := gtkSettingsGetDefault()
 	animations := int32(1)
 	gObjectGetPtr(settings, cs("gtk-enable-animations"), unsafe.Pointer(&animations), 0)
@@ -381,6 +386,8 @@ func (t theme) Preferences() platform.Preferences {
 		return p
 	}
 	defer gVariantUnref(all)
+	// KDE's Instant animation speed reaches the portal, not GTK.
+	p.ReduceMotion = p.ReduceMotion || portalReducesMotion(all)
 	// The accent: red, green and blue between 0 and 1, others for none.
 	if v := portalSetting(all, appearanceSettings, "accent-color", "(ddd)"); v != 0 {
 		var rgb [3]float64
@@ -410,6 +417,72 @@ func (t theme) Preferences() platform.Preferences {
 	return p
 }
 
+// portalReducesMotion tells whether the settings portalSettings read ask
+// for less motion: the appearance's reduced-motion of 1, or, for portals
+// without it, GNOME's animations turned off.
+func portalReducesMotion(all ptr) bool {
+	if v := portalSetting(all, appearanceSettings, "reduced-motion", "u"); v != 0 {
+		defer gVariantUnref(v)
+		if gVariantGetUint32(v) == 1 {
+			return true
+		}
+	}
+	if v := portalSetting(all, gnomeInterfaceSettings, "enable-animations", "b"); v != 0 {
+		defer gVariantUnref(v)
+		return !gVariantGetBoolean(v)
+	}
+	return false
+}
+
+// GdkInputSource's sources of pointing devices, and GdkSeatCapabilities'
+// of pointing.
+const (
+	sourceMouse       = 0
+	sourcePen         = 1
+	sourceTouchscreen = 3
+	sourceTouchpad    = 4
+	sourceTrackpoint  = 5
+	seatAllPointing   = 7 // GDK_SEAT_CAPABILITY_ALL_POINTING
+)
+
+// pointingDevices returns how accurate the primary pointing device is and
+// the most accurate of all, and whether they cannot hover, from the
+// seat's devices as Chromium tells them: mice, touchpads, trackpoints and
+// pens point finely and hover, touch screens coarsely, without hovering;
+// the primary device is the finest. A seat that lists none, as a display
+// GDK does not know, has a mouse's.
+func pointingDevices() (primary, finest platform.PointerAccuracy, noHover, noneHover bool) {
+	d := gdkDisplayGetDefault()
+	if d == 0 {
+		return
+	}
+	seat := gdkDisplayGetDefaultSeat(d)
+	if seat == 0 {
+		return
+	}
+	list := gdkSeatGetDevices(seat, seatAllPointing)
+	if list == 0 {
+		return
+	}
+	defer gListFree(list)
+	fine, touch := false, false
+	for node := list; node != 0; node = field[ptr](node, 8) {
+		switch gdkDeviceGetSource(field[ptr](node, 0)) {
+		case sourceMouse, sourcePen, sourceTouchpad, sourceTrackpoint:
+			fine = true
+		case sourceTouchscreen:
+			touch = true
+		}
+	}
+	switch {
+	case fine:
+		return platform.PointerFine, platform.PointerFine, false, false
+	case touch:
+		return platform.PointerCoarse, platform.PointerCoarse, true, true
+	}
+	return platform.PointerNone, platform.PointerNone, true, true
+}
+
 func (t theme) IsDark() bool {
 	switch themeSource {
 	case "light":
@@ -418,6 +491,12 @@ func (t theme) IsDark() bool {
 		return true
 	}
 	settings := gtkSettingsGetDefault()
+	switch interfaceColorScheme(settings) {
+	case colorSchemeDark:
+		return true
+	case colorSchemeLight:
+		return false
+	}
 	var prefer int32
 	gObjectGetPtr(settings, cs("gtk-application-prefer-dark-theme"), unsafe.Pointer(&prefer), 0)
 	if prefer != 0 {
@@ -435,6 +514,9 @@ var (
 	// lightTheme is true while SetSource("light") has put the light
 	// variant in place of the desktop's dark theme.
 	lightTheme bool
+	// preferDarkSet is true while MyGo has put its own value in
+	// gtk-application-prefer-dark-theme in place of the desktop's.
+	preferDarkSet bool
 )
 
 func (t theme) SetSource(source string) {
@@ -453,12 +535,145 @@ func (t theme) SetSource(source string) {
 		lightTheme = true
 		gObjectSetStr(settings, cs("gtk-theme-name"), cs(name[:len(name)-5]), 0)
 	}
-	dark := source == "dark"
-	if source == "system" {
-		scheme, _ := portalColorScheme()
-		dark = scheme == 1
+	if source == "light" || source == "dark" {
+		setPreferDark(settings, source == "dark")
+	} else {
+		followSystemScheme(settings)
 	}
+}
+
+// followsSystem reports whether the app has not chosen an appearance, and
+// so follows the desktop's.
+func followsSystem() bool { return themeSource == "" || themeSource == "system" }
+
+// followSystemScheme brings the desktop's color scheme to GTK: GTK reads
+// its own settings, not always the settings portal's, where GNOME and KDE
+// keep their dark style, and WebKitGTK takes pages' prefers-color-scheme
+// from GTK's (#1120). Where the portal prefers dark,
+// so does GTK; elsewhere GTK keeps the desktop's own settings, which may
+// prefer dark or name a dark theme, as without the portal. It reports
+// whether it changed GTK's setting, which then tells ThemeChanged.
+func followSystemScheme(settings ptr) bool {
+	if scheme, ok := portalColorScheme(); ok && scheme == 1 {
+		return setPreferDark(settings, true)
+	}
+	if !preferDarkSet {
+		return false
+	}
+	preferDarkSet = false
+	// The color scheme first: WebKitGTK reads it as it hears of the
+	// other.
+	if hasColorScheme(settings) {
+		gtkSettingsResetProperty(settings, cs(gtkColorScheme))
+	}
+	gtkSettingsResetProperty(settings, cs("gtk-application-prefer-dark-theme"))
+	return true
+}
+
+// gtkColorScheme is GtkSettings' color scheme (GTK 4.20), which WebKitGTK
+// takes pages' prefers-color-scheme from as it hears that
+// gtk-application-prefer-dark-theme changed. Setting that, deprecated,
+// sets the color scheme too, with a warning, but resetting it leaves the
+// color scheme.
+const gtkColorScheme = "gtk-interface-color-scheme"
+
+// GtkInterfaceColorScheme's dark and light.
+const colorSchemeDark, colorSchemeLight = 2, 3
+
+var (
+	gObjectClassFindProperty func(class ptr, name *byte) ptr
+	gObjectSetInt            func(obj ptr, name *byte, v int32, end ptr) // g_object_set
+	gObjectNotify            func(obj ptr, name *byte)
+)
+
+// hasColorScheme reports whether GTK has gtk-interface-color-scheme.
+func hasColorScheme(settings ptr) bool {
+	if gObjectClassFindProperty == nil && !bind(libGObject, &gObjectClassFindProperty, "g_object_class_find_property") {
+		return false
+	}
+	return gObjectClassFindProperty(field[ptr](settings, 0), cs(gtkColorScheme)) != 0 // G_OBJECT_GET_CLASS
+}
+
+// setColorScheme sets gtk-interface-color-scheme, and tells WebKitGTK,
+// which hears of gtk-application-prefer-dark-theme alone. WebKitGTK
+// before 2.54 also reads that alone, which then takes the scheme too.
+func setColorScheme(settings ptr, scheme int32) bool {
+	if gObjectSetInt == nil && (!bind(libGObject, &gObjectSetInt, "g_object_set") || !bind(libGObject, &gObjectNotify, "g_object_notify")) {
+		gObjectSetInt = nil
+		return false
+	}
+	if webKitReadsPreferDark() {
+		gObjectSetBool(settings, cs("gtk-application-prefer-dark-theme"), scheme == colorSchemeDark, 0)
+	}
+	gObjectSetInt(settings, cs(gtkColorScheme), scheme, 0)
+	gObjectNotify(settings, cs("gtk-application-prefer-dark-theme"))
+	return true
+}
+
+var webkitGetMinorVersion func() uint32
+
+// webKitReadsPreferDark reports whether the WebKitGTK loaded takes pages'
+// prefers-color-scheme from gtk-application-prefer-dark-theme alone, not
+// from GTK 4.20's color scheme, as before 2.54.
+func webKitReadsPreferDark() bool {
+	if !webKitLoaded.Load() {
+		return false
+	}
+	if webkitGetMinorVersion == nil && !bind(libWebKit, &webkitGetMinorVersion, "webkit_get_minor_version") {
+		return true
+	}
+	return webkitGetMinorVersion() < 54
+}
+
+// colorSchemeToWebKit gives a WebKitGTK loaded after the app set its
+// appearance that appearance, where it reads it from
+// gtk-application-prefer-dark-theme alone.
+func colorSchemeToWebKit() {
+	settings := gtkSettingsGetDefault()
+	if !preferDarkSet || !hasColorScheme(settings) || !webKitReadsPreferDark() {
+		return
+	}
+	// Setting the old setting sets the scheme too: the scheme again after.
+	scheme := interfaceColorScheme(settings)
+	gObjectSetBool(settings, cs("gtk-application-prefer-dark-theme"), scheme == colorSchemeDark, 0)
+	gObjectSetInt(settings, cs(gtkColorScheme), scheme, 0)
+}
+
+// interfaceColorScheme returns gtk-interface-color-scheme, 0 without it.
+func interfaceColorScheme(settings ptr) int32 {
+	var scheme int32
+	if hasColorScheme(settings) {
+		gObjectGetPtr(settings, cs(gtkColorScheme), unsafe.Pointer(&scheme), 0)
+	}
+	return scheme
+}
+
+// setPreferDark sets gtk-application-prefer-dark-theme, only when it
+// changes: GTK tells ThemeChanged at every write, and apps may set the
+// source again from Theme.OnUpdated. It reports whether it wrote.
+func setPreferDark(settings ptr, dark bool) bool {
+	if hasColorScheme(settings) {
+		// GTK 4.20 on: its color scheme, the deprecated setting aside.
+		scheme := int32(colorSchemeLight)
+		if dark {
+			scheme = colorSchemeDark
+		}
+		if interfaceColorScheme(settings) == scheme {
+			return false
+		}
+		if setColorScheme(settings, scheme) {
+			preferDarkSet = true
+			return true
+		}
+	}
+	var prefer int32
+	gObjectGetPtr(settings, cs("gtk-application-prefer-dark-theme"), unsafe.Pointer(&prefer), 0)
+	if (prefer != 0) == dark {
+		return false
+	}
+	preferDarkSet = true
 	gObjectSetBool(settings, cs("gtk-application-prefer-dark-theme"), dark, 0)
+	return true
 }
 
 // gtkThemeName returns the name of GTK's theme.
@@ -496,7 +711,9 @@ func dbusCall(name, path, iface, method string, params ptr, replyType string) (p
 	}
 	var rt ptr
 	if replyType != "" {
+		// The call only reads it.
 		rt = gVariantTypeNew(cs(replyType))
+		defer gVariantTypeFree(rt)
 	}
 	var gerr ptr
 	res := gDBusConnectionCallSync(conn, cs(name), cs(path), cs(iface), cs(method), params, rt, 0, 3000, 0, &gerr)
@@ -553,10 +770,39 @@ func desktopEntryID() string {
 // Notifications (org.freedesktop.Notifications).
 
 var (
-	notifications    = map[uint32]string{}
-	notifyDBusIDs    = map[string]uint32{}
-	notifySubscribed bool
+	notifications      = map[uint32]string{}
+	notifyDBusIDs      = map[string]uint32{}
+	notificationTokens = map[uint32]string{}
+	notifySubscribed   bool
 )
+
+// notificationSignal handles the signals of the notifications daemon:
+// ActivationToken, which the spec sends just before ActionInvoked, holds
+// the token to present the window with as the action is invoked, which
+// Mutter's focus-stealing prevention refuses to present without (#2907),
+// as the tray's click does; ActionInvoked is a click on the notification.
+func notificationSignal(signal string, params ptr) {
+	switch signal {
+	case "ActivationToken":
+		child := gVariantGetChildValue(params, 0)
+		dbusID := gVariantGetUint32(child)
+		gVariantUnref(child)
+		child = gVariantGetChildValue(params, 1)
+		token := goStr(gVariantGetString(child, nil))
+		gVariantUnref(child)
+		if _, ok := notifications[dbusID]; ok {
+			notificationTokens[dbusID] = token
+		}
+	case "ActionInvoked":
+		child := gVariantGetChildValue(params, 0)
+		dbusID := gVariantGetUint32(child)
+		gVariantUnref(child)
+		if id, ok := notifications[dbusID]; ok {
+			withActivationToken(notificationTokens[dbusID], func() { theBackend.h.NotificationClicked(id) })
+			delete(notificationTokens, dbusID)
+		}
+	}
+}
 
 func (b *Backend) NotificationsSupported() bool {
 	_, err := bus()
@@ -583,6 +829,8 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 		notifySubscribed = true
 		gDBusConnectionSignalSubscribe(conn, cs("org.freedesktop.Notifications"), cs("org.freedesktop.Notifications"),
 			cs("ActionInvoked"), cs("/org/freedesktop/Notifications"), nil, 0, cbNotification, 0, 0)
+		gDBusConnectionSignalSubscribe(conn, cs("org.freedesktop.Notifications"), cs("org.freedesktop.Notifications"),
+			cs("ActivationToken"), cs("/org/freedesktop/Notifications"), nil, 0, cbNotification, 0, 0)
 	}
 	actions := []ptr{gVariantNewString(cs("default")), gVariantNewString(cs("Open"))}
 	var hints []ptr
@@ -594,10 +842,7 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 			hints = append(hints, hint)
 		}
 	}
-	hintArray := gVariantNewArray(gVariantTypeNew(cs("{sv}")), nil, 0)
-	if len(hints) > 0 {
-		hintArray = gVariantNewArray(0, unsafe.Pointer(&hints[0]), uintptr(len(hints)))
-	}
+	hintArray := vardict(hints...)
 	body := n.Body
 	if n.Subtitle != "" {
 		body = n.Subtitle + "\n" + body
@@ -632,6 +877,7 @@ func (b *Backend) RemoveNotification(id string) {
 	}
 	delete(notifyDBusIDs, id)
 	delete(notifications, dbusID)
+	delete(notificationTokens, dbusID)
 	if res, err := dbusCall("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "CloseNotification", tuple(gVariantNewUint32(dbusID)), ""); err == nil {
 		gVariantUnref(res)
 	}

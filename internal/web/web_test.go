@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"syscall/js"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -63,6 +64,10 @@ func TestAccelText(t *testing.T) {
 		{"CmdOrCtrl+C", false, "Ctrl+C"},
 		{"CmdOrCtrl+Shift+z", true, "⌘⇧Z"},
 		{"Alt+F4", false, "Alt+F4"},
+		// Command comes as Control and Control as Super (mods).
+		{"Ctrl+d", true, "⌘D"},
+		{"Super+d", true, "⌃D"},
+		{"Super+d", false, "Win+D"},
 		{"", true, ""},
 	} {
 		if got := accelText(tc.accel, tc.mac); got != tc.want {
@@ -154,5 +159,277 @@ func TestDroppedFiles(t *testing.T) {
 func TestWebViewAvailable(t *testing.T) {
 	if New().WebViewAvailable() {
 		t.Error("WebViewAvailable = true in a browser, which has no webview")
+	}
+}
+
+func TestChord(t *testing.T) {
+	// A DOM pointermove with button (DOM numbering) going down or up while
+	// another is held, and buttons held after it.
+	for _, tc := range []struct {
+		button, buttons int
+		kind            platform.SurfaceEventKind
+		want            int
+		ok              bool
+	}{
+		{-1, 1, 0, 0, false},                      // a move
+		{2, 1 | 2, platform.PointerDown, 1, true}, // the secondary goes down while the primary is held
+		{2, 1, platform.PointerUp, 1, true},       // and up
+		{1, 2 | 4, platform.PointerDown, 2, true}, // the middle while the secondary is held
+		{0, 4, platform.PointerUp, 0, true},       // the primary up while the middle is held
+		{3, 1 | 8, 0, 0, false},                   // a side button
+	} {
+		kind, b, ok := chord(tc.button, tc.buttons)
+		if ok != tc.ok || ok && (kind != tc.kind || b != tc.want) {
+			t.Errorf("chord(%d, %d) = %v, %d, %v; want %v, %d, %v", tc.button, tc.buttons, kind, b, ok, tc.kind, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestDevice(t *testing.T) {
+	// A PointerEvent's pointerType and pressure, which browsers give a
+	// mouse too, and an event of a browser without them.
+	for _, tc := range []struct {
+		props    map[string]any
+		want     platform.PointerKind
+		pressure float64
+	}{
+		{map[string]any{"pointerType": "mouse", "pressure": 0.5}, platform.PointerMouse, 0.5},
+		{map[string]any{"pointerType": "pen", "pressure": 0.75}, platform.PointerPen, 0.75},
+		{map[string]any{"pointerType": "touch", "pressure": 0}, platform.PointerTouch, 0},
+		{map[string]any{}, platform.PointerMouse, 0},
+	} {
+		e := js.Global().Get("Object").New()
+		for k, v := range tc.props {
+			e.Set(k, v)
+		}
+		if k, p := device(e); k != tc.want || p != tc.pressure {
+			t.Errorf("device(%v) = %d, %v; want %d, %v", tc.props, k, p, tc.want, tc.pressure)
+		}
+	}
+}
+
+func TestContact(t *testing.T) {
+	// A PointerEvent's width and height, in CSS pixels: 1 by 1 where the
+	// browser does not tell the contact, as for a mouse, and an event of a
+	// browser without them (#1879).
+	for _, tc := range []struct {
+		props map[string]any
+		w, h  float64
+	}{
+		{map[string]any{"width": 24.5, "height": 30}, 24.5, 30},
+		{map[string]any{"width": 1, "height": 1}, 0, 0},
+		{map[string]any{"width": 1, "height": 12}, 1, 12},
+		{map[string]any{}, 0, 0},
+	} {
+		e := js.Global().Get("Object").New()
+		for k, v := range tc.props {
+			e.Set(k, v)
+		}
+		if w, h := contact(e); w != tc.w || h != tc.h {
+			t.Errorf("contact(%v) = %v, %v; want %v, %v", tc.props, w, h, tc.w, tc.h)
+		}
+	}
+}
+
+func TestCursorNames(t *testing.T) {
+	// Every cursor has its CSS name.
+	for c := platform.CursorDefault; c <= platform.CursorNoDrop; c++ {
+		if int(c) >= len(cursors) || cursors[c] == "" {
+			t.Errorf("cursor %d has no CSS name", c)
+		}
+	}
+	if cursors[platform.CursorProgress] != "progress" || cursors[platform.CursorNoDrop] != "no-drop" {
+		t.Errorf("progress is %q, no-drop %q", cursors[platform.CursorProgress], cursors[platform.CursorNoDrop])
+	}
+}
+
+type wheelTestHandler struct {
+	platform.WindowHandler
+	take   bool
+	called bool
+	event  platform.SurfaceEvent
+}
+
+func (h *wheelTestHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
+	h.called = true
+	h.event = ev
+	return h.take
+}
+
+func TestWheelPreventDefault(t *testing.T) {
+	rectFn := js.FuncOf(func(js.Value, []js.Value) any {
+		return map[string]any{"left": 10.0, "top": 20.0}
+	})
+	defer rectFn.Release()
+	canvas := js.Global().Get("Object").New()
+	canvas.Set("getBoundingClientRect", rectFn)
+
+	for _, tc := range []struct {
+		name        string
+		props       map[string]any
+		fullPage    bool
+		take        bool
+		wantCalled  bool
+		wantKind    platform.SurfaceEventKind
+		wantPrevent bool
+	}{
+		{
+			name:        "scroll consumed",
+			props:       map[string]any{"deltaX": 0.0, "deltaY": 40.0, "deltaMode": 0, "ctrlKey": false, "cancelable": true},
+			take:        true,
+			wantCalled:  true,
+			wantKind:    platform.PointerScroll,
+			wantPrevent: true,
+		},
+		{
+			name:        "scroll unconsumed",
+			props:       map[string]any{"deltaX": 0.0, "deltaY": 40.0, "deltaMode": 0, "ctrlKey": false, "cancelable": true},
+			take:        false,
+			wantCalled:  true,
+			wantKind:    platform.PointerScroll,
+			wantPrevent: false,
+		},
+		{
+			name:        "non-cancelable scroll skipped",
+			props:       map[string]any{"deltaX": 0.0, "deltaY": 40.0, "deltaMode": 0, "ctrlKey": false, "cancelable": false},
+			take:        true,
+			wantCalled:  false,
+			wantPrevent: false,
+		},
+		{
+			name:        "full page, scroll unconsumed",
+			props:       map[string]any{"deltaX": 0.0, "deltaY": 40.0, "deltaMode": 0, "ctrlKey": false, "cancelable": true},
+			fullPage:    true,
+			take:        false,
+			wantCalled:  true,
+			wantKind:    platform.PointerScroll,
+			wantPrevent: true,
+		},
+		{
+			name:        "full page, non-cancelable scroll still delivered",
+			props:       map[string]any{"deltaX": 0.0, "deltaY": 40.0, "deltaMode": 0, "ctrlKey": false, "cancelable": false},
+			fullPage:    true,
+			take:        true,
+			wantCalled:  true,
+			wantKind:    platform.PointerScroll,
+			wantPrevent: true,
+		},
+		{
+			name:        "pinch always prevented",
+			props:       map[string]any{"deltaX": 0.0, "deltaY": -10.0, "deltaMode": 0, "ctrlKey": true, "cancelable": true},
+			take:        false,
+			wantCalled:  true,
+			wantKind:    platform.PointerZoom,
+			wantPrevent: true,
+		},
+		{
+			name:        "ctrl pixel wheel with wheelDeltaY 120 prevented",
+			props:       map[string]any{"deltaX": 0.0, "deltaY": -10.0, "deltaMode": 0, "wheelDeltaY": 120, "ctrlKey": true, "cancelable": true},
+			take:        false,
+			wantCalled:  true,
+			wantKind:    platform.PointerScroll,
+			wantPrevent: true,
+		},
+		{
+			name:        "ctrl line wheel prevented",
+			props:       map[string]any{"deltaX": 0.0, "deltaY": 3.0, "deltaMode": 1, "ctrlKey": true, "cancelable": true},
+			take:        false,
+			wantCalled:  true,
+			wantKind:    platform.PointerScroll,
+			wantPrevent: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &wheelTestHandler{take: tc.take}
+			s := &surface{w: &window{b: &Backend{}, h: h, embedded: !tc.fullPage}, canvas: canvas, width: 400, height: 300}
+			prevented := false
+			preventFn := js.FuncOf(func(js.Value, []js.Value) any {
+				prevented = true
+				return nil
+			})
+			defer preventFn.Release()
+
+			e := js.Global().Get("Object").New()
+			e.Set("clientX", 50.0)
+			e.Set("clientY", 60.0)
+			e.Set("shiftKey", false)
+			e.Set("altKey", false)
+			e.Set("metaKey", false)
+			e.Set("preventDefault", preventFn)
+			for k, v := range tc.props {
+				e.Set(k, v)
+			}
+
+			s.wheel(e)
+			if h.called != tc.wantCalled {
+				t.Errorf("called = %v, want %v", h.called, tc.wantCalled)
+			}
+			if tc.wantCalled && h.event.Kind != tc.wantKind {
+				t.Errorf("kind = %v, want %v", h.event.Kind, tc.wantKind)
+			}
+			if prevented != tc.wantPrevent {
+				t.Errorf("preventDefault = %v, want %v", prevented, tc.wantPrevent)
+			}
+		})
+	}
+}
+
+// The backend of a browser says so, and answers the check an app makes with
+// errors.Is to find out whether a call it can live without is worth making.
+func TestErrorsAreUnsupported(t *testing.T) {
+	var got error
+	(&Backend{}).ShowNotification(&platform.Notification{ID: "1", Title: "Hi"}, func(err error) { got = err })
+	if got == nil {
+		t.Fatal("ShowNotification returned no error")
+	}
+	if !errors.Is(got, platform.ErrUnsupported) || !errors.Is(got, errors.ErrUnsupported) {
+		t.Errorf("errors.Is(%v, ...) = false, want an unsupported error", got)
+	}
+	if want := "mygo: browsers do not support this"; got.Error() != want {
+		t.Errorf("Error() = %q, want %q", got.Error(), want)
+	}
+}
+
+// TestInputMode checks the textarea's inputmode, which chooses a phone's
+// The textarea asks the browser to fill in what the focused input holds,
+// as a one-time code from a message, and nothing while none takes text.
+func TestAutocomplete(t *testing.T) {
+	for _, tc := range []struct {
+		state platform.TextInputState
+		want  string
+	}{
+		{platform.TextInputState{}, "off"},
+		{platform.TextInputState{Traits: platform.TextTraits{Autofill: platform.AutofillOneTimeCode}}, "off"},
+		{platform.TextInputState{Active: true}, "off"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Autofill: platform.AutofillOneTimeCode}}, "one-time-code"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Autofill: platform.AutofillPassword}}, "current-password"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Autofill: platform.AutofillCreditCard}}, "cc-number"},
+	} {
+		if got := autocomplete(tc.state); got != tc.want {
+			t.Errorf("autocomplete(%+v) = %q, want %q", tc.state, got, tc.want)
+		}
+	}
+}
+
+// on-screen keyboard: none while nothing takes text, and the layout the
+// input asks for, as digits for a time field's hours.
+func TestInputMode(t *testing.T) {
+	for _, tc := range []struct {
+		state platform.TextInputState
+		want  string
+	}{
+		{platform.TextInputState{}, "none"},
+		{platform.TextInputState{Traits: platform.TextTraits{Keyboard: platform.KeyboardNumber}}, "none"},
+		{platform.TextInputState{Active: true}, "text"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardNumber}}, "numeric"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardDecimal}}, "decimal"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardPhone}}, "tel"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardEmail}}, "email"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardURL}}, "url"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardSearch}}, "search"},
+	} {
+		if got := inputMode(tc.state); got != tc.want {
+			t.Errorf("inputMode(%+v) = %q, want %q", tc.state, got, tc.want)
+		}
 	}
 }

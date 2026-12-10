@@ -109,7 +109,7 @@ func TestApp(t *testing.T) {
 		"Place(n:int:n:n)",
 		"Guests(host:String:host:host, n:num:n:n)",
 		"Positional(0:String:arg0:arg0, 1:String:arg1:arg1)",
-		"Keyword(type:String:type_:type, default:String:default_:default_, string:String:string_:string, any:String:any_:any)",
+		"Keyword(type:String:type_:type, default:String:default_:default_, string:String:string_:string, any:String:any_:any, __proto__:String:__proto__:__proto__)",
 		"Untyped(value:String:value:value)",
 		"Object(item:Object:item:item)",
 		"SaveAs()",
@@ -135,6 +135,35 @@ func TestApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "testdata/app/locales.ts", ts)
+}
+
+func TestGoZip(t *testing.T) {
+	c, diags := loadDir(t, "testdata/app", Options{Dir: "locales", Source: "en", Libraries: map[string]*Catalog{"mygo": library(t)}, Translations: []string{"zh-Hant"}})
+	if diags.Errors() != 0 {
+		t.Fatal(diags.Err())
+	}
+	src, err := GoZip(c, "locales")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"archive/zip"`,
+		"//go:embed " + CatalogZipFile,
+		"zip.NewReader",
+		"i18n.NewCatalog(files",
+		"func FilesSelected(count int) string",
+		"func (msgs Messages) Greeting(name string) string",
+	} {
+		if !bytes.Contains(src, []byte(want)) {
+			t.Errorf("the compressed accessors lack %q:\n%s", want, src)
+		}
+	}
+	if bytes.Contains(src, []byte("//go:embed *.json")) {
+		t.Errorf("the compressed accessors embed JSON:\n%s", src)
+	}
+	if _, err := GoZip(&Catalog{Own: true}, "l10n"); err == nil {
+		t.Error("MyGo's own catalog is compressed")
+	}
 }
 
 // TestGoldenBuilds compiles the Go accessors of the golden catalog, with a

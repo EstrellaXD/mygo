@@ -1,13 +1,14 @@
-//go:build (linux && (amd64 || arm64)) || js
+//go:build (linux && !android && (amd64 || arm64)) || js || android
 
 // Package gl draws scenes with OpenGL 3.3, OpenGL ES 3.0 or WebGL 2 into
-// the framebuffer bound when Render is called: the one GTK's GtkGLArea
-// binds while it emits its render signal, or a canvas's (package web). Every op of a scene is an instanced
+// the framebuffer bound when Render is called: a canvas's (package web),
+// an Android window's surface, or, in tests on Linux, an offscreen
+// framebuffer (Offscreen). Every op of a scene is an instanced
 // quad drawn by one shader (shader.glsl, compiled when the renderer
 // starts), from the instances package gpu builds; clips are scissor
 // rectangles, with the innermost rounded clip computed in the shader, as
 // in packages d3d11 and metal. GL functions come from libepoxy on Linux,
-// which GTK resolves its own through, called with purego (no cgo), and
+// called with purego (no cgo), from EGL and GLES on Android, and
 // from the current WebGL 2 context in browsers (load_js.go), through
 // syscall/js.
 package gl
@@ -71,6 +72,8 @@ const (
 	glClampToEdge        = 0x812F
 	glR8                 = 0x8229
 	glRed                = 0x1903
+	glRG8                = 0x822B
+	glRG                 = 0x8227
 	glRGBA8              = 0x8058
 	glRGBA               = 0x1908
 	glUnpackAlignment    = 0x0CF5
@@ -95,7 +98,10 @@ const (
 )
 
 type texture struct {
-	tex       uint32
+	tex uint32
+	// chroma is the texture of the chroma of a frame of video in NV12,
+	// whose luma tex is (scene.SurfaceNV12), or 0.
+	chroma    uint32
 	w, h      int
 	gen, ver  uint64
 	lastFrame uint64
@@ -135,6 +141,9 @@ type Renderer struct {
 	// the names of those textures.
 	canvases  map[uint64]*canvasTexture
 	canvasTex map[uint32]bool
+	// atlases are the atlases of the frame being drawn, which mask and
+	// color hold: a canvas's scene may draw from its own (scene.Scene.Own).
+	atlases [2]*scene.Atlas
 
 	// The passes computing the backdrops of effects: down and blur are
 	// their programs, with their uniforms' locations, drawn with passVAO;
@@ -166,12 +175,18 @@ type Renderer struct {
 	b gpu.Builder
 
 	// Partial has frames draw only what changed since the last one, into
-	// a framebuffer that keeps what was drawn (a GtkGLArea's, between
-	// reallocations, which Invalidate tells): diff finds what changed, and
+	// a framebuffer that keeps what was drawn (between reallocations,
+	// which Invalidate tells): diff finds what changed, and
 	// pipelines what the ops draw with; held tells that the framebuffer
 	// holds the last frame drawn. redrew is how much of it was drawn, for
 	// FrameInfo.
-	Partial   bool
+	Partial bool
+	// Unchanged has a frame the same as the last one drawn draw nothing,
+	// where frames otherwise draw whole: the framebuffer, an EGL window
+	// surface's on Android, keeps showing the last frame until the next
+	// swap, though its buffers keep nothing for a frame drawn in part.
+	// Drew tells whether to swap.
+	Unchanged bool
 	diff      scene.Differ
 	pipelines gpu.Pipelines
 	held      bool
@@ -192,8 +207,8 @@ const (
 var noPartial = os.Getenv("MYGO_PARTIAL") == "0"
 
 // Invalidate tells that the framebuffer no longer holds the last frame
-// drawn, as a GtkGLArea makes its buffers anew as it is allocated, at the
-// same size too: the next frame draws whole.
+// drawn, as when its buffers were made anew, at the same size too: the
+// next frame draws whole.
 func (r *Renderer) Invalidate() { r.held = false }
 
 // effectProgram is the program of an effect and the location of its
@@ -281,6 +296,7 @@ func (r *Renderer) init() error {
 	glUniform1i(glGetUniformLocation(r.program, "uImage"), 2)
 	glUniform1i(glGetUniformLocation(r.program, "uClipMask"), 4)
 	glUniform1i(glGetUniformLocation(r.program, "uStops"), stopsUnit)
+	glUniform1i(glGetUniformLocation(r.program, "uChroma"), chromaUnit)
 	glUseProgram(0)
 	if r.down, err = passLink(header, "DOWN"); err != nil {
 		return err
@@ -483,8 +499,11 @@ func newTexture(internal int32, format uint32, w, h int, pix []byte, stride int)
 // unpack sets the layout of the pixels uploads read: rows of stride bytes.
 func unpack(stride int, internal int32) {
 	bpp := 4
-	if internal == glR8 {
+	switch internal {
+	case glR8:
 		bpp = 1
+	case glRG8:
+		bpp = 2
 	}
 	glPixelStorei(glUnpackAlignment, 1)
 	glPixelStorei(glUnpackRowLength, int32(stride/bpp))
@@ -538,7 +557,19 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		}
 		return 0
 	}
+	if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
+		return r.planesTexture(img, s)
+	} else if s != nil && s.Native != 0 {
+		return r.elementTexture(img, s)
+	}
 	t := r.images[img.ID()]
+	if t != nil && t.chroma != 0 {
+		// It showed a frame of video in planes, and no longer does.
+		glDeleteTextures(1, &t.tex)
+		glDeleteTextures(1, &t.chroma)
+		delete(r.images, img.ID())
+		t = nil
+	}
 	if t == nil {
 		pix := img.Pixels()
 		if pix == nil {
@@ -568,6 +599,75 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 	return uintptr(t.tex)
 }
 
+// planesTexture uploads the planes of a frame of video in NV12, the luma
+// into the texture it returns and the chroma into the one chromaTexture
+// returns, which the shader converts as it samples them: half the bytes
+// RGBA takes, and no conversion on the CPU.
+func (r *Renderer) planesTexture(img *scene.Image, s *scene.Surface) uintptr {
+	cw, ch := (img.W+1)/2, (img.H+1)/2
+	t := r.images[img.ID()]
+	if t != nil && (t.chroma == 0 || t.w != img.W || t.h != img.H) {
+		glDeleteTextures(1, &t.tex)
+		if t.chroma != 0 {
+			glDeleteTextures(1, &t.chroma)
+		}
+		t = nil
+	}
+	if t == nil {
+		t = &texture{w: img.W, h: img.H, ver: img.Version()}
+		t.tex = newTexture(glR8, glRed, img.W, img.H, s.Planes[0].Pix, s.Planes[0].Stride)
+		t.chroma = newTexture(glRG8, glRG, cw, ch, s.Planes[1].Pix, s.Planes[1].Stride)
+		r.images[img.ID()] = t
+	} else if t.ver != img.Version() {
+		glBindTexture(glTexture2D, t.tex)
+		unpack(s.Planes[0].Stride, glR8)
+		glTexSubImage2D(glTexture2D, 0, 0, 0, int32(img.W), int32(img.H), glRed, glUnsignedByte, unsafe.Pointer(&s.Planes[0].Pix[0]))
+		glBindTexture(glTexture2D, t.chroma)
+		unpack(s.Planes[1].Stride, glRG8)
+		glTexSubImage2D(glTexture2D, 0, 0, 0, int32(cw), int32(ch), glRG, glUnsignedByte, unsafe.Pointer(&s.Planes[1].Pix[0]))
+		unpackReset()
+		t.ver = img.Version()
+	}
+	t.lastFrame = r.frame
+	return uintptr(t.tex)
+}
+
+// elementTexture uploads the frame of video of a browser's video element
+// (the surface's Native) into the texture it returns, GPU to GPU.
+func (r *Renderer) elementTexture(img *scene.Image, s *scene.Surface) uintptr {
+	t := r.images[img.ID()]
+	if t != nil && (t.chroma != 0 || t.w != img.W || t.h != img.H) {
+		glDeleteTextures(1, &t.tex)
+		if t.chroma != 0 {
+			glDeleteTextures(1, &t.chroma)
+		}
+		delete(r.images, img.ID())
+		t = nil
+	}
+	if t == nil {
+		t = &texture{tex: newTexture(glRGBA8, glRGBA, img.W, img.H, nil, 0), w: img.W, h: img.H}
+		r.images[img.ID()] = t
+	}
+	if t.ver != img.Version() {
+		glBindTexture(glTexture2D, t.tex)
+		if !uploadElement(s.Native) {
+			return 0
+		}
+		t.ver = img.Version()
+	}
+	t.lastFrame = r.frame
+	return uintptr(t.tex)
+}
+
+// chromaTexture returns the texture of the chroma of a frame of video in
+// NV12, after imageTexture returned that of its luma, or 0.
+func (r *Renderer) chromaTexture(img *scene.Image) uintptr {
+	if t := r.images[img.ID()]; t != nil {
+		return uintptr(t.chroma)
+	}
+	return 0
+}
+
 // Render draws s into the bound framebuffer, which is s.Width×s.Height
 // device pixels.
 func (r *Renderer) Render(s *scene.Scene) error {
@@ -575,8 +675,8 @@ func (r *Renderer) Render(s *scene.Scene) error {
 		return nil
 	}
 	if c := currentContext(); c != r.context {
-		// GTK realized the area again, with a new context: the old one
-		// took the objects with it.
+		// A new context, as a canvas's lost and restored one: the old
+		// one took the objects with it.
 		r.forget()
 		r.context = c
 		if err := r.init(); err != nil {
@@ -602,6 +702,7 @@ func (r *Renderer) draw(s *scene.Scene) error {
 	if err := r.syncAtlas(&r.color, s.ColorAtlas, glRGBA8, glRGBA); err != nil {
 		return err
 	}
+	r.atlases = [2]*scene.Atlas{s.MaskAtlas, s.ColorAtlas}
 	if err := r.drawCanvases(s); err != nil {
 		return err
 	}
@@ -617,6 +718,9 @@ func (r *Renderer) draw(s *scene.Scene) error {
 // drawFrame draws the frame s into the framebuffer bound, only where it
 // changed since the last frame drawn when it holds that one (Partial).
 func (r *Renderer) drawFrame(s *scene.Scene) error {
+	if !r.Partial && r.Unchanged {
+		return r.drawChanged(s)
+	}
 	if !r.Partial || noPartial {
 		r.redrew = redrewWhole
 		return r.drawScene(s, &r.b)
@@ -638,6 +742,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) error {
 	r.redrew = redrewWhole
 	if known && r.part.Set(damage, s.Width, s.Height, func(d []image.Rectangle) []image.Rectangle { return r.diff.AddBackdrops(s, d) }) {
 		part, r.redrew = &r.part, redrewPart
+		r.b.BoundBatches(r.diff.Bounds())
 	}
 	r.held = false
 	if err := r.drawBuilt(built, &r.b, part); err != nil {
@@ -648,6 +753,27 @@ func (r *Renderer) drawFrame(s *scene.Scene) error {
 	r.pipelines.Remember()
 	return nil
 }
+
+// drawChanged draws s whole unless the framebuffer holds it already
+// (Unchanged).
+func (r *Renderer) drawChanged(s *scene.Scene) error {
+	damage, known := r.diff.Diff(s)
+	if known && r.held && len(damage) == 0 {
+		r.redrew = redrewNothing
+		return nil
+	}
+	r.redrew, r.held = redrewWhole, false
+	if err := r.drawScene(s, &r.b); err != nil {
+		return err
+	}
+	r.held = true
+	r.diff.Remember(s)
+	return nil
+}
+
+// Drew reports whether the last Render drew into the framebuffer, which
+// it leaves as it was for a frame the same as the last one (Unchanged).
+func (r *Renderer) Drew() bool { return r.redrew != redrewNothing }
 
 // batchKey returns what batch i of the frame built draws with: its
 // program and blending (gpu.Pipelines).
@@ -714,6 +840,31 @@ func (r *Renderer) drawCanvas(c *scene.Image) error {
 	glBindFramebuffer(glFramebuffer, t.fb)
 	cs := c.Scene
 	cs.Width, cs.Height = c.W, c.H
+	// A canvas that keeps its glyphs (scene.Scene.Own) draws them from
+	// atlases of its own, in textures made for this drawing.
+	frame := [2]texture{r.mask, r.color}
+	defer func() {
+		for i, a := range [2]*texture{&r.mask, &r.color} {
+			if a.tex != frame[i].tex && a.tex != 0 {
+				glDeleteTextures(1, &a.tex)
+			}
+			*a = frame[i]
+		}
+	}()
+	if a := cs.MaskAtlas; a != nil && a != r.atlases[0] {
+		r.mask = texture{}
+		glActiveTexture(glTexture0)
+		if err := r.syncAtlas(&r.mask, a, glR8, glRed); err != nil {
+			return err
+		}
+	}
+	if a := cs.ColorAtlas; a != nil && a != r.atlases[1] {
+		r.color = texture{}
+		glActiveTexture(glTexture0)
+		if err := r.syncAtlas(&r.color, a, glRGBA8, glRGBA); err != nil {
+			return err
+		}
+	}
 	if err := r.drawScene(cs, &t.b); err != nil {
 		return err
 	}
@@ -744,9 +895,14 @@ func (r *Renderer) drawScene(s *scene.Scene, b *gpu.Builder) error {
 // buildScene builds the instances of s with b, with the textures they
 // read, and returns the scene built.
 func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, error) {
-	b.BlurredImage = r.blurImage
+	if b == &r.b {
+		// The frames' builder replays what did not change since the last
+		// frame, as the Differ finds it (gpu.Builder.Differ).
+		b.Differ = &r.diff
+	}
+	b.BlurredImage, b.Chroma = r.blurImage, r.chromaTexture
 	s = b.Build(s, r.imageTexture)
-	b.BlurredImage = nil
+	b.BlurredImage, b.Chroma = nil, nil
 	r.syncStops(b)
 	// Canvases' rows go up, as GL's: images showing them sample them
 	// flipped, which their source rectangles may be (scene.OpImage).
@@ -804,10 +960,14 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 	glBufferData(glArrayBuffer, len(b.Instances)*gpu.InstanceSize, unsafe.Pointer(&b.Instances[0]), glStreamDraw)
 	r.bindState(s)
 	bound, program, hole := uintptr(r.empty), r.program, false
-	for _, bt := range b.Batches {
+	for i, bt := range b.Batches {
 		sc := bt.Scissor
 		sc.Left, sc.Top = max(sc.Left, 0), max(sc.Top, 0)
 		sc.Right, sc.Bottom = min(sc.Right, int32(s.Width)), min(sc.Bottom, int32(s.Height))
+		if part != nil {
+			// Where its instances draw (gpu.Builder.BoundBatches).
+			sc = b.Within(i, sc)
+		}
 		if bt.Count == 0 || !meets(sc, areas) {
 			continue
 		}
@@ -844,6 +1004,11 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 		if bt.Image != 0 && bt.Image != bound {
 			bound = bt.Image
 			glBindTexture(glTexture2D, uint32(bound)) // unit 2 is active
+			if bt.Chroma != 0 {
+				glActiveTexture(glTexture0 + chromaUnit)
+				glBindTexture(glTexture2D, uint32(bt.Chroma))
+				glActiveTexture(glTexture0 + 2)
+			}
 		}
 		glActiveTexture(glTexture0 + 4)
 		glBindTexture(glTexture2D, or(uint32(bt.ClipMask), r.empty))
@@ -871,7 +1036,7 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 	// expects it.
 	glDisable(glScissorTest)
 	glDisable(glBlend)
-	for unit := range stopsUnit + 1 {
+	for unit := range chromaUnit + 1 {
 		glActiveTexture(glTexture0 + uint32(unit))
 		glBindTexture(glTexture2D, 0)
 	}
@@ -885,6 +1050,10 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 
 // stopsUnit is the texture unit of the stops of gradients (uStops).
 const stopsUnit = 9
+
+// chromaUnit is the texture unit of the chroma of frames of video in NV12
+// (gpu.Batch.Chroma).
+const chromaUnit = 10
 
 // syncStops uploads the stops of the gradients b built into r.stops,
 // which r.stopsTex then is, or 0 for none.
@@ -1200,6 +1369,9 @@ func (r *Renderer) Release() {
 	}
 	for _, t := range r.images {
 		glDeleteTextures(1, &t.tex)
+		if t.chroma != 0 {
+			glDeleteTextures(1, &t.chroma)
+		}
 	}
 	for _, t := range r.canvases {
 		r.deleteCanvas(t)
@@ -1267,6 +1439,9 @@ func (r *Renderer) sweep() {
 	for key, t := range r.images {
 		if r.frame-t.lastFrame > 240 {
 			glDeleteTextures(1, &t.tex)
+			if t.chroma != 0 {
+				glDeleteTextures(1, &t.chroma)
+			}
 			delete(r.images, key)
 		}
 	}

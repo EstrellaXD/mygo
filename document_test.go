@@ -3,10 +3,12 @@
 package mygo
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -52,11 +54,6 @@ func testDocs(t *testing.T, opts DocumentsOptions[string]) *Documents[string] {
 		onMain(func() { fb.OnMessageBox, fb.OnSaveDialog, fb.OnOpenDialog = nil, nil, nil })
 	})
 	return ds
-}
-
-// fakeWindow returns the fake native window of w.
-func fakeWindow(w *Window) *fake.Window {
-	return onMainValue(func() *fake.Window { return w.native.(*fake.Window) })
 }
 
 // waitFor waits until cond holds.
@@ -518,6 +515,18 @@ func TestDocumentQuit(t *testing.T) {
 	answer("Don’t Save")
 	onMainValue(fb.QuitRequested)
 	<-quits
+
+	// The OS ends the session: kept right away, without asking or waiting,
+	// even with AskOnQuit and a listener before that tried to cancel.
+	a.Set("ask again")
+	asked = answer("Cancel")
+	e := &QuitEvent{SessionEnding: true}
+	e.PreventDefault()
+	before := a.backedUpAt()
+	onMain(func() { documentsBeforeQuit(e) })
+	if len(asked.all()) != 0 || a.backedUpAt() == before || docQuit.running {
+		t.Errorf("at the session's end: asked %q, backed up %v (was %v), waiting %v", asked.all(), a.backedUpAt(), before, docQuit.running)
+	}
 }
 
 func (b *docBase) backedUpAt() uint64 {
@@ -550,6 +559,80 @@ func TestDocumentRenameMove(t *testing.T) {
 	dup := d.Duplicate()
 	if dup.Name() != "new copy" || dup.Content() != "x" || !dup.IsEdited() || dup.Path() != "" {
 		t.Errorf("duplicate %q %q %v", dup.Name(), dup.Content(), dup.IsEdited())
+	}
+}
+
+// TestDocumentReplaceAsks has nobody asked yet about the file a document
+// would replace: one with the name of an untitled document in the folder
+// it moves to, or with the extension added to the name a dialog gave.
+func TestDocumentReplaceAsks(t *testing.T) {
+	for _, tt := range []struct {
+		name, file string
+		run        func(ds *Documents[string], dir string) error
+	}{
+		{"move untitled", "Untitled.txt", func(ds *Documents[string], dir string) error {
+			d := ds.New()
+			d.Set("mine")
+			return d.MoveTo(dir)
+		}},
+		{"save", "notes.txt", func(ds *Documents[string], dir string) error {
+			d := ds.New()
+			d.Set("mine")
+			return d.Save()
+		}},
+		{"rename", "notes.txt", func(ds *Documents[string], dir string) error {
+			path := filepath.Join(dir, "old.txt")
+			if err := os.WriteFile(path, []byte("mine"), 0o644); err != nil {
+				return err
+			}
+			d, err := ds.Open(path)
+			if err != nil {
+				return err
+			}
+			return d.Rename("")
+		}},
+	} {
+		for _, label := range []string{"Cancel", "Replace"} {
+			t.Run(tt.name+" "+label, func(t *testing.T) {
+				ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+				file := writeTemp(t, tt.file, "theirs")
+				dir := filepath.Dir(file)
+				onMain(func() {
+					fb.OnSaveDialog = func(*platform.SaveDialogOptions) string { return filepath.Join(dir, "notes") }
+				})
+				asked := answer(label)
+				err := tt.run(ds, dir)
+				want := "theirs"
+				if label == "Cancel" {
+					if !errors.Is(err, ErrCanceled) {
+						t.Errorf("canceled: %v", err)
+					}
+				} else {
+					want = "mine"
+					if err != nil {
+						t.Error(err)
+					}
+				}
+				if got := readString(t, file); got != want || len(asked.all()) != 1 {
+					t.Errorf("%s has %q, want %q; asked %q", tt.file, got, want, asked.all())
+				}
+			})
+		}
+	}
+}
+
+// TestDocumentRenameToItself gives the dialog the document's own name
+// without its extension, which replaces nothing.
+func TestDocumentRenameToItself(t *testing.T) {
+	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+	path := writeTemp(t, "notes.txt", "x")
+	d, _ := ds.Open(path)
+	onMain(func() {
+		fb.OnSaveDialog = func(*platform.SaveDialogOptions) string { return strings.TrimSuffix(path, ".txt") }
+	})
+	asked := answer("Cancel")
+	if err := d.Rename(""); err != nil || len(asked.all()) != 0 || d.Path() != path {
+		t.Errorf("renamed to %s: %v, asked %q", d.Path(), err, asked.all())
 	}
 }
 
@@ -595,6 +678,150 @@ func TestDocumentFollowsReplacedRename(t *testing.T) {
 	}
 }
 
+// TestDocumentWatchStartFollowsRename renames the file before its watch
+// starts, which then can't: the document follows it all the same.
+func TestDocumentWatchStartFollowsRename(t *testing.T) {
+	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+	path := writeTemp(t, "start.txt", "one")
+	path, _ = filepath.EvalSymlinks(path)
+	d, _ := ds.Open(path)
+	renamed := filepath.Join(filepath.Dir(path), "started.txt")
+	if err := os.Rename(path, renamed); err != nil {
+		t.Fatal(err)
+	}
+	watchDocumentFile(context.Background(), path)
+	// The recent documents too: the move writes them in the user data
+	// directory after the path, which the test's cleanup removes.
+	waitFor(t, "the document to follow the rename", func() bool {
+		return d.Path() == renamed && slices.Contains(App.RecentDocuments(), renamed)
+	})
+	if d.State().Deleted {
+		t.Error("the document is deleted")
+	}
+}
+
+// TestDocumentReloadKeepsTyping edits a document while it reads its file
+// again, which another app changed: the edit stays, in conflict with the
+// file.
+func TestDocumentReloadKeepsTyping(t *testing.T) {
+	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+	path := writeTemp(t, "doc.txt", "one")
+	d, _ := ds.Open(path)
+	reading, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	read := ds.kind.read
+	ds.kind.read = func(r io.Reader) (any, error) {
+		first.Do(func() {
+			close(reading)
+			<-release
+		})
+		return read(r)
+	}
+	if err := os.WriteFile(path, []byte("theirs, longer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	looked := make(chan struct{})
+	go func() {
+		d.checkDisk()
+		close(looked)
+	}()
+	wait.For(t, "the read", reading)
+	d.Set("mine")
+	close(release)
+	wait.For(t, "the look", looked)
+	if d.Content() != "mine" || !d.IsEdited() || !d.HasConflict() {
+		t.Fatalf("content %q, edited %v, conflict %v", d.Content(), d.IsEdited(), d.HasConflict())
+	}
+	asked := answer("Cancel")
+	if err := d.Save(); !errors.Is(err, ErrCanceled) || len(asked.all()) != 1 || readString(t, path) != "theirs, longer" {
+		t.Errorf("saved: %v, asked %q, the file has %q", err, asked.all(), readString(t, path))
+	}
+}
+
+// TestDocumentLookFollowsRename looks at a document's file after another
+// app renamed it and before the watch did, as a window focused then does:
+// the look follows the file by what the document read rather than taking
+// it for deleted, which the watch would then never follow. It is the order
+// in which TestDocumentFollowsReplacedRename's look when the watch started
+// sometimes ran.
+func TestDocumentLookFollowsRename(t *testing.T) {
+	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+	path := writeTemp(t, "look.txt", "one")
+	path, _ = filepath.EvalSymlinks(path)
+	d, _ := ds.Open(path)
+	renamed := filepath.Join(filepath.Dir(path), "looked.txt")
+	if err := os.Rename(path, renamed); err != nil {
+		t.Fatal(err)
+	}
+	// The watch is never told: only a look can follow it.
+	d.checkDisk()
+	waitFor(t, "the look to follow the rename", func() bool {
+		return d.Path() == renamed && slices.Contains(App.RecentDocuments(), renamed)
+	})
+	if d.State().Deleted {
+		t.Error("deleted")
+	}
+}
+
+// TestDocumentSaveAfterRename renames a document between when a save of
+// it begins, with its path, and when that writes: the save goes to the
+// renamed file, and its old one stays gone.
+func TestDocumentSaveAfterRename(t *testing.T) {
+	gone := func(t *testing.T, path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is back: %v", filepath.Base(path), err)
+		}
+	}
+	for _, op := range []writeOp{writeSave, writeAutosave, writeOverwrite} {
+		t.Run(fmt.Sprint("op ", op), func(t *testing.T) {
+			ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+			path := writeTemp(t, "old.txt", "one")
+			d, _ := ds.Open(path)
+			d.Set("two")
+			if err := d.Rename("new.txt"); err != nil {
+				t.Fatal(err)
+			}
+			renamed := d.Path()
+			if _, err := d.write(path, op); err != nil {
+				t.Fatal(err)
+			}
+			if d.Path() != renamed || readString(t, renamed) != "two" || d.IsEdited() {
+				t.Errorf("the document is %s, edited %v, the renamed file has %q", d.Path(), d.IsEdited(), readString(t, renamed))
+			}
+			gone(t, path)
+		})
+	}
+	// The question about another app's change stays open meanwhile.
+	for button, want := range map[string]string{"Save Anyway": "mine", "Revert": "theirs, longer"} {
+		t.Run(button, func(t *testing.T) {
+			ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+			path := writeTemp(t, "old.txt", "one")
+			d, _ := ds.Open(path)
+			d.Set("mine")
+			if err := os.WriteFile(path, []byte("theirs, longer"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			onMain(func() {
+				fb.OnMessageBox = func(o *platform.MessageBoxOptions) platform.MessageBoxResult {
+					if err := d.Rename("new.txt"); err != nil {
+						t.Error(err)
+					}
+					return platform.MessageBoxResult{Response: slices.Index(o.Buttons, button)}
+				}
+			})
+			if err := d.Save(); err != nil {
+				t.Fatal(err)
+			}
+			renamed := filepath.Join(filepath.Dir(path), "new.txt")
+			if d.Path() != renamed || readString(t, renamed) != want || d.Content() != want {
+				t.Errorf("the document is %s with %q, the renamed file has %q", d.Path(), d.Content(), readString(t, renamed))
+			}
+			gone(t, path)
+		})
+	}
+}
+
 func TestDocumentMenus(t *testing.T) {
 	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
 	file := NewMenu([]*MenuItem{{Role: RoleFileMenu}}).Items()[0]
@@ -624,6 +851,44 @@ func TestDocumentMenus(t *testing.T) {
 	recent := NewMenu([]*MenuItem{{Role: RoleOpenRecent}}).Items()[0]
 	if len(recent.Submenu) < 3 || recent.Submenu[0].Label != "menu.txt" {
 		t.Errorf("Open Recent: %v", recent.Submenu)
+	}
+}
+
+// TestDocumentRenameKeepsConflict renames and moves a document whose file
+// another app changed, whether the document knows yet or not: saving it
+// asks as before.
+func TestDocumentRenameKeepsConflict(t *testing.T) {
+	for _, seen := range []bool{true, false} {
+		for name, move := range map[string]func(d *Document[string]) error{
+			"rename": func(d *Document[string]) error { return d.Rename("new.txt") },
+			"move":   func(d *Document[string]) error { return d.MoveTo(t.TempDir()) },
+		} {
+			t.Run(fmt.Sprintf("%s seen=%v", name, seen), func(t *testing.T) {
+				ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+				path := writeTemp(t, "old.txt", "one")
+				d, _ := ds.Open(path)
+				d.Set("mine")
+				if err := os.WriteFile(path, []byte("theirs, longer"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if seen {
+					d.checkDisk()
+					if !d.HasConflict() {
+						t.Fatal("no conflict")
+					}
+				}
+				if err := move(d); err != nil {
+					t.Fatal(err)
+				}
+				asked := answer("Cancel")
+				if err := d.Save(); !errors.Is(err, ErrCanceled) || len(asked.all()) != 1 {
+					t.Errorf("saved: %v, asked %q", err, asked.all())
+				}
+				if got := readString(t, d.Path()); got != "theirs, longer" {
+					t.Errorf("the other app's change was overwritten with %q", got)
+				}
+			})
+		}
 	}
 }
 
@@ -657,6 +922,44 @@ func TestDocumentService(t *testing.T) {
 	}
 }
 
+// TestDocumentSaveDuringSaveAs saves on the main thread while a Save As
+// is written on a goroutine, which then adds the recent document on the
+// main thread.
+func TestDocumentSaveDuringSaveAs(t *testing.T) {
+	writing, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff, Write: func(w io.Writer, s string) error {
+		first.Do(func() {
+			close(writing)
+			<-release
+		})
+		_, err := io.WriteString(w, s)
+		return err
+	}})
+	path := writeTemp(t, "a.txt", "one")
+	d, _ := ds.Open(path)
+	d.Set("two")
+	target := filepath.Join(filepath.Dir(path), "b.txt")
+	savedAs, saving, saved := make(chan error, 1), make(chan struct{}), make(chan error, 1)
+	go func() { savedAs <- d.SaveAs(target) }()
+	wait.For(t, "the Save As to write", writing)
+	postMain(func() {
+		close(saving)
+		saved <- d.Save()
+	})
+	wait.For(t, "the main thread to save", saving)
+	close(release)
+	if err := wait.For(t, "the main thread's Save", saved); err != nil {
+		t.Error(err)
+	}
+	if err := wait.For(t, "SaveAs", savedAs); err != nil {
+		t.Error(err)
+	}
+	if got := readString(t, target); got != "two" {
+		t.Errorf("b.txt has %q", got)
+	}
+}
+
 func TestUntitledNumber(t *testing.T) {
 	for name, want := range map[string]int{
 		"Untitled": 1, "Untitled 2": 2, "Untitled 12": 12, "Untitled x": 0, "Notes": 0, "Untitled 1": 0,
@@ -674,5 +977,24 @@ func TestUntitledNumber(t *testing.T) {
 	}
 	if got := untitledName(3); got != "Untitled 3" || untitledNumber(got) != 3 {
 		t.Errorf("untitledName(3) = %q", got)
+	}
+}
+
+// The files an app with documents is started with open as documents of
+// their kind, without fileAssociations or SetOpenFileExtensions: as from
+// a terminal, or mygo dev, before the app is packaged.
+func TestDocumentFilesOnTheCommandLine(t *testing.T) {
+	defer func(s string) { packageFileExtensions = s }(packageFileExtensions)
+	packageFileExtensions = ""
+	testDocs(t, DocumentsOptions[string]{Types: []DocumentType{{Name: "Sketch", Extensions: []string{"Sketchy"}}}})
+	dir := t.TempDir()
+	for _, f := range []string{"a.sketchy", "b.png"} {
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := fileArgs([]string{"a.sketchy", "b.png"}, dir)
+	if want := []string{filepath.Join(dir, "a.sketchy")}; !slices.Equal(got, want) {
+		t.Errorf("fileArgs = %q, want %q", got, want)
 	}
 }

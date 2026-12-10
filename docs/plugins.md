@@ -16,7 +16,7 @@ JavaScript package whose functions call them. The app uses the Go half with
   lets pages watch.
 - [Updater](plugins/updater.md): an update window in the manner of
   Sparkle, which checks for updates and offers to install them. It is all
-  Go, and its window is a web page or, for apps of native UI, native UI.
+  Go, and its window is drawn in native UI, with no webview.
 - [Terminal](plugins/terminal.md): a terminal for native UI, a view that
   runs the shell or any program with Ghostty's terminal emulator. It is
   all Go, with a native library that the CLI puts into apps.
@@ -28,15 +28,20 @@ JavaScript package whose functions call them. The app uses the Go half with
   one standard layout. It is all Go.
 - [Loading](plugins/loading.md): loading.dev's 29 loading indicators for
   native UI, as they look and move in browsers. It is all Go.
+- [SF Symbols](plugins/sfsymbols.md): Apple's SF Symbols for native UI on
+  macOS, drawn by the system. It is all Go.
 - [Automation](plugins/automation.md): a socket through which another
   process, an end-to-end test runner or an agent, drives the running app:
   its windows, the elements of their native UI, input, menus, scripts in
   pages and screenshots. It is all Go, opt-in, and left out of release
-  builds.
+  builds; `mygo-automation` is its command line client for agents.
 - [PermissionFlow](plugins/permissionflow.md): the permissions the system
   keeps for the user to give, such as Accessibility, Screen Recording and
   the microphone: checked, asked for, and a guide to System Settings with
   the app to drag into its list, after PermissionFlow. It is all Go.
+- [Render](plugins/render.md): videos of native UI, as Remotion makes
+  them of pages: a view follows the number of each frame, drawn on the
+  GPU and encoded with the system's encoders, with sound. It is all Go.
 
 ## Using plugins
 

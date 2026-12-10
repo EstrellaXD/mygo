@@ -3,6 +3,7 @@
 package mygo
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"image/color"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -35,8 +37,6 @@ import (
 
 var fb *fake.Backend
 
-// TestMain runs the application on the main goroutine with the fake
-// backend, like a real program, and the tests on another goroutine.
 func TestMain(m *testing.M) {
 	if os.Getenv("MYGO_TEST_SECOND_INSTANCE") == "1" {
 		// Helper process for TestSingleInstance. Only an instance that
@@ -44,22 +44,40 @@ func TestMain(m *testing.M) {
 		helper := fake.New()
 		backendOnce.Do(func() { theBackend = helper })
 		packageIdentifier = os.Getenv("MYGO_TEST_IDENTIFIER")
-		App.SetName("MyGoTest")
-		if App.RequestSingleInstanceLock() {
-			fmt.Println("locked")
-			releaseSingleInstanceLock()
-		} else {
-			fmt.Println("forwarded")
-		}
-		if helper.ForegroundAllowed > 0 {
-			fmt.Println("passed the foreground on")
-		}
+		App.SetName(cmp.Or(os.Getenv("MYGO_TEST_INSTANCE_NAME"), "MyGoTest"))
+		singleInstanceTestHelper(helper)
 		os.Exit(0)
+	}
+	if os.Getenv("MYGO_TEST_INSTANCE_CHILD") == "1" {
+		// A process that an instance started, which outlives it.
+		fmt.Println("child started")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
+	if dir := os.Getenv("MYGO_TEST_CRASH_LOG"); dir != "" {
+		// Helper process for TestCrashLog: a packaged app that panics.
+		App.SetPath(PathLogs, dir)
+		logCrashes()
+		panic("mygo test crash")
 	}
 	fb = fake.New()
 	backendOnce.Do(func() { theBackend = fb })
+	// The fake backend's download controls, which record what they do.
+	linkNativeDownloadControls = func(platform.DownloadProgress) func(platform.Page, string, string, platform.DownloadAction) error {
+		return func(p platform.Page, url, path string, action platform.DownloadAction) error {
+			return p.(interface {
+				ControlDownload(url, path string, action platform.DownloadAction) error
+			}).ControlDownload(url, path, action)
+		}
+	}
 	if os.Getenv("MYGO_TEST_STUCK_QUIT") == "1" {
 		stuckQuit()
+	}
+	if dir := os.Getenv("MYGO_TEST_CLEAR_WINDOW_STATES"); dir != "" {
+		clearWindowStatesOnQuit(dir)
+	}
+	if mode := os.Getenv("MYGO_TEST_END_SESSION"); mode != "" {
+		endSession(mode)
 	}
 	if os.Getenv("MYGO_TEST_EVAL_AFTER_QUIT") == "1" {
 		evalAfterQuit()
@@ -72,28 +90,35 @@ func TestMain(m *testing.M) {
 	App.SetName("MyGoTest")
 	// Keep running when tests close their windows.
 	App.OnWindowAllClosed(func() {})
-	App.WhenReady(func() {
-		go func() { os.Exit(m.Run()) }()
-	})
+	if ext := os.Getenv("MYGO_TEST_FILE_EXTENSION"); ext != "" {
+		App.SetOpenFileExtensions(ext)
+		App.OnOpenFile(func(path string) { fmt.Println(path) })
+		whenLaunched(func() { os.Exit(0) })
+	} else {
+		App.WhenReady(func() {
+			go func() { os.Exit(m.Run()) }()
+		})
+	}
 	if err := App.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-// testWindow creates a window and returns it with its fake native window.
 func testWindow(t *testing.T, opts WindowOptions) (*Window, *fake.Window) {
 	t.Helper()
 	w := NewWindow(opts)
 	t.Cleanup(w.Destroy)
-	wins := fb.Windows()
-	fw := wins[len(wins)-1]
+	fw := fakeWindow(w)
 	// Like a page loaded with LoadHTML.
 	onMain(func() { fw.H.NavigationCommitted("about:blank") })
 	return w, fw
 }
 
-// readyWindow is testWindow for a window whose page is loaded.
+func fakeWindow(w *Window) *fake.Window {
+	return onMainValue(func() *fake.Window { return w.native.(*fake.Window) })
+}
+
 func readyWindow(t *testing.T, opts WindowOptions) (*Window, *fake.Window) {
 	t.Helper()
 	w, fw := testWindow(t, opts)
@@ -101,13 +126,11 @@ func readyWindow(t *testing.T, opts WindowOptions) (*Window, *fake.Window) {
 	return w, fw
 }
 
-// page simulates the page bridge posting a message.
 func page(fw *fake.Window, msg string) {
 	s := secret(fw)
 	onMain(func() { fw.H.Message(s + msg) })
 }
 
-// secret returns the secret the bridge of fw prefixes its messages with.
 func secret(fw *fake.Window) string {
 	m := regexp.MustCompile(`"secret":"([^"]+)"`).FindStringSubmatch(fw.Opts.UserScripts[0].Source)
 	if m == nil {
@@ -116,7 +139,6 @@ func secret(fw *fake.Window) string {
 	return m[1]
 }
 
-// received waits until the page received a message matching pred.
 func received(t *testing.T, fw *fake.Window, pred func(m map[string]any) bool) map[string]any {
 	t.Helper()
 	var found map[string]any
@@ -157,6 +179,33 @@ func call(t *testing.T, fw *fake.Window, id int, method string, args ...any) map
 	})
 }
 
+func TestWindowIgnoreMouseEvents(t *testing.T) {
+	w, _ := testWindow(t, WindowOptions{})
+	if w.IgnoresMouseEvents() {
+		t.Error("a window takes the mouse by default, and says it ignores it")
+	}
+	w.SetIgnoreMouseEvents(true)
+	if !w.IgnoresMouseEvents() {
+		t.Error("IgnoresMouseEvents is false after SetIgnoreMouseEvents(true)")
+	}
+	w.SetIgnoreMouseEvents(false)
+	if w.IgnoresMouseEvents() {
+		t.Error("IgnoresMouseEvents is true after SetIgnoreMouseEvents(false)")
+	}
+
+	through, fw := testWindow(t, WindowOptions{IgnoreMouseEvents: true})
+	if !fw.IgnoresMouseEvents() {
+		t.Error("the backend's window made with IgnoreMouseEvents takes the mouse")
+	}
+	if !through.IgnoresMouseEvents() {
+		t.Error("IgnoresMouseEvents is false for a window made with IgnoreMouseEvents")
+	}
+	through.Destroy()
+	if through.IgnoresMouseEvents() {
+		t.Error("a destroyed window says it ignores the mouse")
+	}
+}
+
 func TestWindowDefaults(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	o := fw.Opts
@@ -186,9 +235,25 @@ func TestWindowDefaults(t *testing.T) {
 	}
 }
 
-// TestGlassWindowOptions passes a floating panel's look to the backend: the
-// glass and the corners of a frameless window, a negative radius none; and
-// its active look, which SetActiveAppearance sets.
+func TestMinimizedWindowIsVisible(t *testing.T) {
+	w, _ := testWindow(t, WindowOptions{})
+	var shows, hides atomic.Int32
+	w.OnShow(func() { shows.Add(1) })
+	w.OnHide(func() { hides.Add(1) })
+	w.Minimize()
+	if !w.IsMinimized() || !w.IsVisible() {
+		t.Fatalf("minimized: IsMinimized %v, IsVisible %v", w.IsMinimized(), w.IsVisible())
+	}
+	w.ShowInactive()
+	if shows.Load() != 0 {
+		t.Errorf("ShowInactive on a minimized window fired OnShow %d times", shows.Load())
+	}
+	w.Hide()
+	if w.IsVisible() || hides.Load() != 1 {
+		t.Errorf("Hide on a minimized window: IsVisible %v, OnHide %d times", w.IsVisible(), hides.Load())
+	}
+}
+
 func TestGlassWindowOptions(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{Frameless: true, Transparent: true, Vibrancy: VibrancyGlassClear, CornerRadius: 16})
 	if o := fw.Opts; o.Vibrancy != "glass-clear" || o.CornerRadius != 16 {
@@ -204,6 +269,45 @@ func TestGlassWindowOptions(t *testing.T) {
 	_, fw = testWindow(t, WindowOptions{Frameless: true, CornerRadius: -4})
 	if o := fw.Opts; o.CornerRadius != 0 {
 		t.Errorf("radius %d; want none", o.CornerRadius)
+	}
+}
+
+func TestInputRegion(t *testing.T) {
+	w, fw := testWindow(t, WindowOptions{Frameless: true, Transparent: true, AlwaysOnTop: true})
+	region := func() []platform.Rect {
+		return onMainValue(func() []platform.Rect { return fw.InputRegion })
+	}
+	if region() != nil {
+		t.Fatalf("a new window has region %v", region())
+	}
+	rects := []Rectangle{{X: 10, Y: 80, Width: 120, Height: 140}, {X: 0, Y: 0, Width: 0, Height: 40}, {X: 5, Y: 5, Width: 160, Height: -1}, {X: 0, Y: 0, Width: 200, Height: 60}}
+	w.SetInputRegion(rects)
+	rects[0].X = 99 // the caller's slice is its own
+	if got, want := region(), []platform.Rect{{X: 10, Y: 80, Width: 120, Height: 140}, {X: 0, Y: 0, Width: 200, Height: 60}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("region %v, want %v", got, want)
+	}
+	w.SetInputRegion([]Rectangle{{Width: 0, Height: 10}})
+	if got := region(); got == nil || len(got) != 0 {
+		t.Errorf("region %#v, want an empty one", got)
+	}
+	w.SetInputRegion(nil)
+	if got := region(); got != nil {
+		t.Errorf("region %v, want nil", got)
+	}
+}
+
+func TestWindowPosition(t *testing.T) {
+	_, fw := testWindow(t, WindowOptions{Position: &Point{}})
+	if o := fw.Opts; o.X != 0 || o.Y != 0 || o.Center {
+		t.Errorf("at %d,%d, centered %v; want 0,0 as given", o.X, o.Y, o.Center)
+	}
+	_, fw = testWindow(t, WindowOptions{X: 10, Y: 20, Position: &Point{X: 30, Y: 40}})
+	if o := fw.Opts; o.X != 30 || o.Y != 40 || o.Center {
+		t.Errorf("at %d,%d, centered %v; want Position over X and Y", o.X, o.Y, o.Center)
+	}
+	_, fw = testWindow(t, WindowOptions{})
+	if o := fw.Opts; !o.Center {
+		t.Error("the zero value is not centered")
 	}
 }
 
@@ -234,6 +338,15 @@ func TestWindowOptions(t *testing.T) {
 	}
 	if fw.URL() != "https://example.com/" {
 		t.Errorf("URL not loaded: %q", fw.URL())
+	}
+}
+
+func TestConsumeActivationClickOption(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		_, fw := testWindow(t, WindowOptions{ConsumeActivationClick: enabled})
+		if fw.Opts.ConsumeActivationClick != enabled {
+			t.Errorf("ConsumeActivationClick = %v, want %v", fw.Opts.ConsumeActivationClick, enabled)
+		}
 	}
 }
 
@@ -400,9 +513,6 @@ func TestWillNavigate(t *testing.T) {
 	check(platform.Navigation{URL: "https://blocked.example", IsMainFrame: true, Unasked: true}, true)
 }
 
-// TestUserInitiated checks that whether a user's gesture opened a window
-// or navigated reaches the window open handler and OnWillNavigate, which
-// can refuse what a page's script did on its own.
 func TestUserInitiated(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	off := App.OnWindowCreated(func(c *Window) { t.Cleanup(c.Destroy) })
@@ -444,8 +554,6 @@ func TestUserInitiated(t *testing.T) {
 	}
 }
 
-// TestReloadLoadsHTMLAgain checks that a reload of a document LoadHTML
-// loaded loads it again, where web views would reload its URL.
 func TestReloadLoadsHTMLAgain(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	commit := func(url string) { onMain(func() { fw.H.NavigationCommitted(url) }) }
@@ -516,7 +624,30 @@ func TestReadyToShowFiresOnce(t *testing.T) {
 	}
 }
 
-// Bound services.
+func TestReadyToShowAfterFailedLoad(t *testing.T) {
+	w, fw := testWindow(t, WindowOptions{Hidden: true})
+	var n atomic.Int32
+	w.OnReadyToShow(func() { n.Add(1) })
+	fail := func() { onMain(func() { fw.H.LoadFailed("https://down.example/", -1004, "could not connect") }) }
+	fail()
+	if n.Load() != 1 {
+		t.Errorf("ready-to-show fired %d times after a failed load, want 1", n.Load())
+	}
+
+	w, fw = testWindow(t, WindowOptions{Hidden: true})
+	n.Store(0)
+	w.OnReadyToShow(func() { n.Add(1) })
+	off := w.Page().OnDidFailLoad(func(*LoadError) { w.Page().LoadHTML("<p>offline</p>", "") })
+	fail()
+	if n.Load() != 0 {
+		t.Errorf("ready-to-show fired %d times while the page of a listener loads, want 0", n.Load())
+	}
+	off()
+	fail()
+	if n.Load() != 1 {
+		t.Errorf("ready-to-show fired %d times after that page failed too, want 1", n.Load())
+	}
+}
 
 type testUser struct {
 	Name string   `json:"name"`
@@ -591,6 +722,25 @@ func TestCalls(t *testing.T) {
 	}
 }
 
+func TestCallLoneSurrogate(t *testing.T) {
+	bindForTest(t, "Half", &testService{})
+	_, fw := testWindow(t, WindowOptions{})
+	for i, tt := range []struct{ method, arg, want string }{
+		{"Half.Hello", `"x\ud83d"`, "hello x\ufffd"},
+		{"Half.Hello", `"\ude00x"`, "hello \ufffdx"},
+		{"Half.Echo", `{"name":"a\ud83d","tags":[]}`, "map[name:a\ufffd tags:[echoed]]"},
+	} {
+		id := 300 + i
+		page(fw, fmt.Sprintf(`{"t":"call","id":%d,"k":"tok","m":%q,"a":[%s]}`, id, tt.method, tt.arg))
+		m := received(t, fw, func(m map[string]any) bool {
+			return m["t"] == "reply" && m["id"] == float64(id)
+		})
+		if m["ok"] != true || fmt.Sprint(m["v"]) != tt.want {
+			t.Errorf("%s(%s) = %v (%v), want %q", tt.method, tt.arg, m["v"], m["e"], tt.want)
+		}
+	}
+}
+
 func TestUntrustedOriginsCannotCall(t *testing.T) {
 	bindForTest(t, "Trust", &testService{})
 	if err := Protocol.Handle("trusted", http.NotFoundHandler()); err != nil {
@@ -619,9 +769,6 @@ func TestUntrustedOriginsCannotCall(t *testing.T) {
 	}
 }
 
-// TestMessagesNeedTheSecret: the message handler is reachable from every
-// frame, so messages without the bridge's secret (an iframe of another
-// origin posting directly) must not run anything.
 func TestMessagesNeedTheSecret(t *testing.T) {
 	svc := &testService{}
 	bindForTest(t, "Secret", svc)
@@ -642,6 +789,13 @@ func TestMessagesNeedTheSecret(t *testing.T) {
 }
 
 func TestWindowControls(t *testing.T) {
+	// The controls that place a window are bound by BindWindowControls,
+	// and until then a page calling one is told to call it.
+	if err := notBound("mygo:window.SetSize"); !strings.Contains(err.Error(), "mygo.BindWindowControls") {
+		t.Errorf("notBound(SetSize) = %v", err)
+	}
+	BindWindowControls()
+	BindWindowControls() // does nothing
 	w, fw := testWindow(t, WindowOptions{})
 	call(t, fw, 1, "mygo:window.Maximize")
 	if !w.IsMaximized() {
@@ -654,6 +808,59 @@ func TestWindowControls(t *testing.T) {
 	call(t, fw, 3, "mygo:window.SetTitle", "Set by page")
 	if w.Title() != "Set by page" {
 		t.Errorf("title = %q", w.Title())
+	}
+	call(t, fw, 4, "mygo:window.SetSize", 600, 400)
+	if width, height := w.Size(); width != 600 || height != 400 {
+		t.Errorf("SetSize left the window %dx%d", width, height)
+	}
+	call(t, fw, 5, "mygo:window.SetPosition", 30, 40)
+	if x, y := w.Position(); x != 30 || y != 40 {
+		t.Errorf("SetPosition left the window at %d,%d", x, y)
+	}
+	// GetBounds reports the frame the two calls made, in DIPs, under the
+	// names a page reads: the x, y, width and height of a rectangle.
+	if m := call(t, fw, 6, "mygo:window.GetBounds"); m["v"] != nil {
+		want := map[string]any{"x": 30.0, "y": 40.0, "width": 600.0, "height": 400.0}
+		got, _ := m["v"].(map[string]any)
+		if !maps.Equal(got, want) {
+			t.Errorf("GetBounds = %v, want %v", m["v"], want)
+		}
+	}
+	call(t, fw, 7, "mygo:window.SetFullScreen", true)
+	if !w.IsFullScreen() {
+		t.Error("SetFullScreen(true)")
+	}
+	if m := call(t, fw, 8, "mygo:window.IsFullScreen"); m["v"] != true {
+		t.Errorf("IsFullScreen = %v", m)
+	}
+	call(t, fw, 9, "mygo:window.SetAlwaysOnTop", true)
+	if m := call(t, fw, 10, "mygo:window.IsAlwaysOnTop"); m["v"] != true {
+		t.Errorf("IsAlwaysOnTop after SetAlwaysOnTop(true) = %v", m)
+	}
+	call(t, fw, 11, "mygo:window.SetAlwaysOnTop", false)
+	if m := call(t, fw, 12, "mygo:window.IsAlwaysOnTop"); m["v"] != false {
+		t.Errorf("IsAlwaysOnTop after SetAlwaysOnTop(false) = %v", m)
+	}
+	call(t, fw, 13, "mygo:window.Minimize")
+	if m := call(t, fw, 14, "mygo:window.IsMinimized"); m["v"] != true {
+		t.Errorf("IsMinimized = %v", m)
+	}
+	// The window has the keyboard before Focus is called, which would say
+	// nothing: it is left first, then given it again by the page.
+	fw.Blur()
+	if m := call(t, fw, 15, "mygo:window.IsFocused"); m["v"] != false {
+		t.Errorf("IsFocused after Blurred = %v", m)
+	}
+	call(t, fw, 16, "mygo:window.Focus")
+	if m := call(t, fw, 17, "mygo:window.IsFocused"); m["v"] != true {
+		t.Errorf("IsFocused after Focus = %v", m)
+	}
+	if !w.IsFocused() {
+		t.Error("Focus left the window unfocused")
+	}
+	call(t, fw, 18, "mygo:window.Center")
+	if n := fw.Centers(); n != 1 {
+		t.Errorf("Center was called %d times, want 1", n)
 	}
 }
 
@@ -725,14 +932,11 @@ func TestEvents(t *testing.T) {
 	NewEvent[int]("test:progress")
 }
 
-// Channels.
-
 type streamer struct {
 	sent    chan error // what Send returned
 	stopped chan error // why Wait returned
 }
 
-// Count sends 0 to n-1.
 func (s *streamer) Count(n int, ch *Channel[int]) error {
 	for i := range n {
 		if err := ch.Send(i); err != nil {
@@ -742,7 +946,6 @@ func (s *streamer) Count(n int, ch *Channel[int]) error {
 	return nil
 }
 
-// Blobs sends n strings of size bytes, reporting each Send.
 func (s *streamer) Blobs(n, size int, ch *Channel[string]) {
 	blob := strings.Repeat("x", size)
 	for range n {
@@ -750,7 +953,6 @@ func (s *streamer) Blobs(n, size int, ch *Channel[string]) {
 	}
 }
 
-// Wait sends a value, then waits for the call to be canceled.
 func (s *streamer) Wait(ctx context.Context, ch *Channel[string]) error {
 	_ = ch.Send("ready")
 	<-ctx.Done()
@@ -759,7 +961,6 @@ func (s *streamer) Wait(ctx context.Context, ch *Channel[string]) error {
 	return ctx.Err()
 }
 
-// pageMessages returns the messages the page received, in order.
 func pageMessages(t *testing.T, fw *fake.Window) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -922,6 +1123,37 @@ func TestChannelsClosedAtOnce(t *testing.T) {
 	}
 }
 
+func TestChannelsOfACancelableCall(t *testing.T) {
+	s := &streamer{sent: make(chan error, 16), stopped: make(chan error, 1)}
+	bindForTest(t, "Stream", s)
+	_, fw := testWindow(t, WindowOptions{})
+
+	page(fw, `{"t":"call","id":1,"k":"tok","m":"Stream.Count","a":[2,7],"cancel":true}`)
+	reply := received(t, fw, func(m map[string]any) bool { return m["t"] == "reply" && m["id"] == float64(1) })
+	if reply["ok"] != true {
+		t.Fatalf("a cancelable call could not send on its channel: %v", reply)
+	}
+	var got []any
+	for _, m := range pageMessages(t, fw) {
+		if m["t"] == "chan" && m["c"] == float64(7) && m["end"] != true {
+			got = append(got, m["p"])
+		}
+	}
+	if len(got) != 2 {
+		t.Errorf("page received %v, want [0 1]", got)
+	}
+
+	page(fw, `{"t":"call","id":2,"k":"tok","m":"Stream.Wait","a":[8],"cancel":true}`)
+	received(t, fw, func(m map[string]any) bool { return m["c"] == float64(8) && m["p"] == "ready" })
+	page(fw, `{"t":"cancel","id":2,"k":"tok"}`)
+	if err := wait.For(t, "the call to be canceled", s.stopped); !errors.Is(err, context.Canceled) {
+		t.Errorf("call context: %v", err)
+	}
+	if err := wait.For(t, "the late send", s.sent); !errors.Is(err, ErrChannelClosed) {
+		t.Errorf("Send after the call was canceled = %v", err)
+	}
+}
+
 type badStreams struct{}
 
 func (badStreams) Result() *Channel[int]            { return nil }
@@ -991,35 +1223,35 @@ func TestEventsWaitForDOMReady(t *testing.T) {
 
 func TestHiddenTitleBar(t *testing.T) {
 	// titleBar matches the page event of the room the window controls take.
-	titleBar := func(height, left, right float64) func(m map[string]any) bool {
+	titleBar := func(height, left, right, bottom float64) func(m map[string]any) bool {
 		return func(m map[string]any) bool {
 			p, _ := m["p"].(map[string]any)
-			return m["n"] == "mygo:title-bar" && p["height"] == height && p["left"] == left && p["right"] == right
+			return m["n"] == "mygo:title-bar" && p["height"] == height && p["left"] == left && p["right"] == right && p["bottom"] == bottom
 		}
 	}
 	w, fw := readyWindow(t, WindowOptions{TitleBarStyle: TitleBarHidden, TitleBarHeight: 52})
 	if fw.Opts.TitleBarHeight != 52 {
 		t.Errorf("TitleBarHeight = %d, want 52", fw.Opts.TitleBarHeight)
 	}
-	received(t, fw, titleBar(52, 0, 138))
+	received(t, fw, titleBar(52, 0, 138, 52))
 
 	// The backend reports a change, such as another button layout.
 	onMain(func() {
-		fw.TitleBarRoom = platform.TitleBar{Height: 46, Left: 80}
+		fw.TitleBarRoom = platform.TitleBar{Height: 46, Left: 80, Bottom: 30}
 		fw.H.TitleBarChanged()
 	})
-	received(t, fw, titleBar(46, 80, 0))
+	received(t, fw, titleBar(46, 80, 0, 30))
 
 	// The page gets CSS pixels, which zoom makes larger.
 	w.Page().SetZoomFactor(2)
-	received(t, fw, titleBar(23, 40, 0))
+	received(t, fw, titleBar(23, 40, 0, 15))
 
 	// A later page hears it once its DOM is ready: the script the backend
 	// runs at document start may be older.
 	onMain(func() { fw.H.NavigationCommitted("https://next.example/") })
 	n := len(fw.Scripts())
 	page(fw, `{"t":"dom-ready"}`)
-	received(t, fw, titleBar(23, 40, 0))
+	received(t, fw, titleBar(23, 40, 0, 15))
 	if len(fw.Scripts()) == n {
 		t.Error("the new page did not hear the title bar")
 	}
@@ -1048,11 +1280,11 @@ func TestEval(t *testing.T) {
 	fw.AsyncFunction = func(body string) (string, error) {
 		bodies = append(bodies, body)
 		switch {
-		case strings.Contains(body, "await(\ndocument.title\n)"):
+		case strings.Contains(body, "(async()=>(\ndocument.title\n))()"):
 			return `{"ok":true,"v":"Title"}`, nil
-		case strings.Contains(body, "await(\nlet x = 1; return x\n)"):
+		case strings.Contains(body, "(async()=>(\nlet x = 1; return x\n))()"):
 			return "", errors.New("SyntaxError: Unexpected token")
-		case strings.Contains(body, "await(async()=>{\nlet x = 1; return x\n})()"):
+		case strings.Contains(body, "(async()=>{\nlet x = 1; return x\n})()"):
 			return `{"ok":true,"v":1}`, nil
 		case strings.Contains(body, "boom"):
 			return `{"ok":false,"e":"boom"}`, nil
@@ -1081,6 +1313,21 @@ func TestEval(t *testing.T) {
 		t.Errorf("EvalContext with canceled context = %v", err)
 	}
 
+	// The page left before the code answered says so, rather than as the
+	// code's own error, whether its pagehide or the backend tells it.
+	fw.AsyncFunction = func(string) (string, error) { return `{"left":true}`, nil }
+	if _, err := w.Page().Eval("pending"); !errors.Is(err, platform.ErrNavigated) {
+		t.Errorf("Eval in a page left = %v, want %v", err, platform.ErrNavigated)
+	}
+	bodies = nil
+	fw.AsyncFunction = func(body string) (string, error) {
+		bodies = append(bodies, body)
+		return "", platform.ErrNavigated
+	}
+	if _, err := w.Page().Eval("pending"); !errors.Is(err, platform.ErrNavigated) || len(bodies) != 1 {
+		t.Errorf("Eval in a page the backend says was left = %v, ran %d times; want %v, once", err, len(bodies), platform.ErrNavigated)
+	}
+
 	// Only a syntax error means the code did not run: other failures are
 	// not retried, which could run the code twice.
 	bodies = nil
@@ -1093,16 +1340,14 @@ func TestEval(t *testing.T) {
 	}
 }
 
-// TestEvalLateReply: on the main thread, a reply arriving after the
-// cancellation of the context was delivered, before EvalContext took it,
-// must not block.
 func TestEvalLateReply(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	delivered := make(chan struct{})
 	var once sync.Once
-	evalCanceled = func() { once.Do(func() { close(delivered) }) }
-	t.Cleanup(func() { evalCanceled = nil })
+	canceled := func() { once.Do(func() { close(delivered) }) }
+	evalCanceled.Store(&canceled)
+	t.Cleanup(func() { evalCanceled.Store(nil) })
 	fw.AsyncCallback = func(body string, reply func(string, error)) {
 		postMain(func() {
 			cancel()
@@ -1131,8 +1376,6 @@ func TestEvalLateReply(t *testing.T) {
 	}
 }
 
-// TestEvalWindowCloses: a page whose window closes never answers, and Eval,
-// which may have no context to end it, must not wait for it.
 func TestEvalWindowCloses(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	asked := make(chan struct{})
@@ -1157,34 +1400,32 @@ func TestEvalWindowCloses(t *testing.T) {
 	}
 }
 
-// TestEvalWebViewDestroyed is TestEvalWindowCloses for a web view's page.
-func TestEvalWebViewDestroyed(t *testing.T) {
-	show := true
-	_, v, _, fv := webViewWindow(t, &show)
-	asked := make(chan struct{})
-	fv.Window.AsyncFunction = func(string) (string, error) {
-		close(asked)
-		return "", fake.ErrNoReply
+func TestEvalAnsweredByNextPage(t *testing.T) {
+	w, fw := testWindow(t, WindowOptions{})
+	replies := make(chan func(string, error), 1)
+	fw.AsyncCallback = func(body string, reply func(string, error)) { replies <- reply }
+	type res struct {
+		v   any
+		err error
 	}
-	done := make(chan error, 1)
+	done := make(chan res, 1)
 	go func() {
-		_, err := v.Page().Eval("1")
-		done <- err
+		v, err := w.Page().Eval("navigator.userAgent")
+		done <- res{v, err}
 	}()
-	<-asked
-	v.Destroy()
+	reply := <-replies
+	onMain(func() { fw.H.NavigationCommitted("app://localhost/") })
+	onMain(func() { reply(`{"ok":true,"v":"Agent"}`, nil) })
 	select {
-	case err := <-done:
-		if !errors.Is(err, errDestroyed) {
-			t.Errorf("Eval = %v", err)
+	case r := <-done:
+		if r.v != "Agent" || r.err != nil {
+			t.Errorf("Eval = %v, %v", r.v, r.err)
 		}
 	case <-time.After(wait.Guard):
-		t.Fatal("Eval still waits for the page of a destroyed web view")
+		t.Fatal("Eval did not return the answer of the page that came next")
 	}
 }
 
-// TestEvalAfterQuit: a window created once the app has quit has a page, as
-// the documentation of Page says, on which Eval fails.
 func TestEvalAfterQuit(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -1196,16 +1437,18 @@ func TestEvalAfterQuit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, want := range []string{"while stopping: " + errLoopStopped.Error() + "\n", "stopped: " + errDestroyed.Error() + "\n"} {
+	for _, want := range []string{
+		"while stopping: " + errLoopStopped.Error() + "\n",
+		"stopped: " + errDestroyed.Error() + "\n",
+		"capture while stopping: " + errLoopStopped.Error() + "\n",
+		"capture stopped: " + errDestroyed.Error() + "\n",
+	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
 	}
 }
 
-// evalAfterQuit is a helper process for TestEvalAfterQuit: Eval with the quit
-// under way, in a window no one will close and on a loop that will soon stop,
-// and then with the loop stopped.
 func evalAfterQuit() {
 	App.OnWindowAllClosed(func() {})
 	eval := func(when string) {
@@ -1215,6 +1458,8 @@ func evalAfterQuit() {
 		}
 		_, err := w.Page().Eval("1")
 		fmt.Printf("%s: %v\n", when, err)
+		_, err = w.CapturePage()
+		fmt.Printf("capture %s: %v\n", when, err)
 	}
 	fb.IgnoresQuit = true
 	stopGrace = 0
@@ -1236,8 +1481,6 @@ func evalAfterQuit() {
 	<-done
 	os.Exit(0)
 }
-
-// Custom protocols.
 
 type recorder struct {
 	mu       sync.Mutex
@@ -1330,8 +1573,6 @@ func TestProtocol(t *testing.T) {
 	}
 }
 
-// Pages of the app are other origins than the custom schemes they fetch:
-// responses carry CORS headers for them, and for them only.
 func TestProtocolCORS(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/data", func(w http.ResponseWriter, r *http.Request) {
@@ -1427,8 +1668,6 @@ func TestProtocolCORS(t *testing.T) {
 	}
 }
 
-// bodyRecorder takes the body from the goroutine serving the request, as
-// the Linux backend does.
 type bodyRecorder struct {
 	recorder
 	writes int
@@ -1606,8 +1845,6 @@ func TestFileServer(t *testing.T) {
 	}
 }
 
-// Menus.
-
 func TestMenuRolesAndState(t *testing.T) {
 	var clicks []string
 	var mu sync.Mutex
@@ -1665,6 +1902,46 @@ func TestMenuRolesAndState(t *testing.T) {
 	last := updates[len(updates)-1]
 	if last.ID != menu.ItemByID("new").uid || last.Enabled {
 		t.Errorf("SetEnabled not propagated: %+v", last)
+	}
+}
+
+func TestMenuBadge(t *testing.T) {
+	menu := NewMenu([]*MenuItem{{
+		ID: "node", Label: "Node", Badge: "120 ms", BadgeAlign: BadgeAlignLeft,
+		BadgeShape: BadgeShapePill, BadgeColor: "#34c759", BadgeTextColor: "#fff",
+	}})
+	snap := menu.snapshot()
+	if got := snap.Items[0].Badge; got != "120 ms" {
+		t.Fatalf("badge = %q", got)
+	}
+	if got := snap.Items[0].BadgeAlign; got != platform.BadgeAlignLeft {
+		t.Fatalf("badge align = %q", got)
+	}
+	if pill := snap.Items[0]; pill.BadgeShape != platform.BadgeShapePill || pill.BadgeColor == nil ||
+		*pill.BadgeColor != (platform.Color{R: 0x34, G: 0xc7, B: 0x59, A: 255}) ||
+		pill.BadgeTextColor == nil || *pill.BadgeTextColor != (platform.Color{R: 255, G: 255, B: 255, A: 255}) {
+		t.Fatalf("badge pill = %+v", pill)
+	}
+	item := menu.ItemByID("node")
+	item.SetBadge("1.2s")
+	item.SetBadgeAlign(BadgeAlignCenter)
+	item.SetBadgeShape("")
+	item.SetBadgeColor("")
+	item.SetBadgeTextColor("#000")
+	onMain(func() {}) // the updates reach the backend on the main thread
+	updates := fb.MenuUpdates()
+	last := updates[len(updates)-1]
+	if last.ID != item.uid || last.Badge != "1.2s" || last.BadgeAlign != platform.BadgeAlignCenter ||
+		last.BadgeShape != "" || last.BadgeColor != nil ||
+		last.BadgeTextColor == nil || *last.BadgeTextColor != (platform.Color{R: 0, G: 0, B: 0, A: 255}) {
+		t.Errorf("badge updates not propagated: %+v", last)
+	}
+}
+
+func TestMenuKeepOpen(t *testing.T) {
+	menu := NewMenu([]*MenuItem{{ID: "node", Label: "Node", KeepOpen: true}})
+	if !menu.snapshot().Items[0].KeepOpen {
+		t.Error("KeepOpen lost in the snapshot")
 	}
 }
 
@@ -1763,8 +2040,6 @@ func TestNextZoom(t *testing.T) {
 	}
 }
 
-// Application.
-
 func TestQuitCanBeCanceled(t *testing.T) {
 	w, _ := testWindow(t, WindowOptions{})
 	off := App.OnBeforeQuit(func(e *QuitEvent) { e.PreventDefault() })
@@ -1784,6 +2059,35 @@ func TestQuitCanBeCanceled(t *testing.T) {
 	}
 	if !w.IsDestroyed() {
 		t.Error("windows are closed before OnWillQuit")
+	}
+}
+
+func TestQuitCanceledEvent(t *testing.T) {
+	var canceled int
+	off := App.OnQuitCanceled(func() { canceled++ })
+	defer off()
+
+	offBefore := App.OnBeforeQuit(func(e *QuitEvent) { e.PreventDefault() })
+	if onMainValue(fb.QuitRequested) {
+		t.Fatal("quit was not canceled by OnBeforeQuit")
+	}
+	offBefore()
+
+	w, _ := testWindow(t, WindowOptions{})
+	offClose := w.OnClose(func(e *CloseEvent) { e.PreventDefault() })
+	if onMainValue(fb.QuitRequested) {
+		t.Fatal("quit was not canceled by a window")
+	}
+	offClose()
+
+	offWill := App.OnWillQuit(func(e *QuitEvent) { e.PreventDefault() })
+	if onMainValue(fb.QuitRequested) {
+		t.Fatal("quit was not canceled by OnWillQuit")
+	}
+	offWill()
+
+	if canceled != 3 {
+		t.Errorf("OnQuitCanceled ran %d times, want 3", canceled)
 	}
 }
 
@@ -1893,8 +2197,54 @@ func TestThemePreferences(t *testing.T) {
 	}
 }
 
-// TestThemePreferencesJSON checks the JSON of the preferences, which is
-// mygo-runtime's ThemePreferences: the accent a CSS color or null.
+func TestThemeGTKCSS(t *testing.T) {
+	defer onMain(func() { fb.StyleSheet, fb.StyleSheetError = "", nil })
+	sheet := func() (s string) {
+		onMain(func() { s = fb.StyleSheet })
+		return s
+	}
+	for _, css := range []string{"headerbar { min-height: 46px; }", "button.titlebutton { min-width: 24px; }"} {
+		if err := Theme.SetGTKCSS(css); err != nil {
+			t.Fatal(err)
+		}
+		if got := sheet(); got != css {
+			t.Errorf("sheet = %q, want %q", got, css)
+		}
+	}
+
+	parse := errors.New("<data>:1:29: not a number")
+	onMain(func() { fb.StyleSheetError = parse })
+	err := Theme.SetGTKCSS("button.titlebutton { min-width: nonsense; }")
+	if !errors.Is(err, parse) || err.Error() != "mygo: Theme.SetGTKCSS: <data>:1:29: not a number" {
+		t.Errorf("SetGTKCSS of a sheet that does not load = %v, want the backend's error", err)
+	}
+	if got := sheet(); got != "button.titlebutton { min-width: 24px; }" {
+		t.Errorf("sheet after one that does not load = %q, want the one before", got)
+	}
+}
+
+func TestThemeWindowButtons(t *testing.T) {
+	defer onMain(func() { fb.StartButtons, fb.EndButtons = nil, nil })
+	onMain(func() { fb.StartButtons, fb.EndButtons = []string{"close"}, []string{"minimize", "maximize"} })
+	b := Theme.WindowButtons()
+	if !slices.Equal(b.Start, []string{"close"}) || !slices.Equal(b.End, []string{"minimize", "maximize"}) {
+		t.Errorf("WindowButtons = %+v, want the backend's layout", b)
+	}
+	if b.Empty() || !b.Has("close") || !b.Has("maximize") {
+		t.Errorf("Empty, Has of %+v", b)
+	}
+	onMain(func() { fb.StartButtons, fb.EndButtons = nil, nil })
+	if b := Theme.WindowButtons(); !b.Empty() || b.Has("close") {
+		t.Errorf("WindowButtons with none = %+v, want empty", b)
+	}
+	if b := defaultWindowButtons("windows"); !slices.Equal(b.End, []string{"minimize", "maximize", "close"}) || len(b.Start) != 0 {
+		t.Errorf("defaultWindowButtons(windows) = %+v", b)
+	}
+	if b := defaultWindowButtons("darwin"); !slices.Equal(b.Start, []string{"close", "minimize", "maximize"}) {
+		t.Errorf("defaultWindowButtons(darwin) = %+v", b)
+	}
+}
+
 func TestThemePreferencesJSON(t *testing.T) {
 	for _, tt := range []struct {
 		p    ThemePreferences
@@ -1917,8 +2267,6 @@ func TestThemePreferencesJSON(t *testing.T) {
 	}
 }
 
-// TestThemePreferencesTypeScript checks that the generated client takes
-// the type of mygo-runtime for the preferences, whose JSON it is.
 func TestThemePreferencesTypeScript(t *testing.T) {
 	m := tsgen.Model{Events: []tsgen.Event{{Name: "prefs", Type: reflect.TypeFor[ThemePreferences]()}}}
 	out, err := tsgen.Generate(m)
@@ -1935,9 +2283,6 @@ func TestThemePreferencesTypeScript(t *testing.T) {
 	}
 }
 
-// TestThemePreferencesAreReadOnce checks that the desktop is asked for its
-// preferences once per change, as reading them can call out to it (the
-// settings portal on Linux).
 func TestThemePreferencesAreReadOnce(t *testing.T) {
 	onMain(func() { fb.SetPreferences(platform.Preferences{Accent: platform.Color{R: 1, G: 2, B: 3, A: 255}}) })
 	defer onMain(func() { fb.SetPreferences(platform.Preferences{}) })
@@ -1973,9 +2318,6 @@ func TestThemePreferencesAreReadOnce(t *testing.T) {
 	}
 }
 
-// TestThemePreferencesReachThePage checks that the accent and the settings
-// of accessibility reach a page, at document start and on a change, and
-// that later documents start with the new ones.
 func TestThemePreferencesReachThePage(t *testing.T) {
 	onMain(func() {
 		fb.SetPreferences(platform.Preferences{
@@ -2025,9 +2367,6 @@ func TestThemePreferencesReachThePage(t *testing.T) {
 	}
 }
 
-// TestPreferencesScriptAtDocumentStart checks the script that tells the
-// first page: after the bridge, which it tells, and before the preload
-// script of the app.
 func TestPreferencesScriptAtDocumentStart(t *testing.T) {
 	onMain(func() {
 		fb.SetPreferences(platform.Preferences{Accent: platform.Color{R: 0x11, G: 0x22, B: 0x33, A: 255}, TextScale: 1.5})
@@ -2053,24 +2392,6 @@ func TestPreferencesScriptAtDocumentStart(t *testing.T) {
 	}
 }
 
-// TestThemePreferencesDoNotReachNativeContent checks that a window that
-// draws itself queues no event for a page it does not have.
-func TestThemePreferencesDoNotReachNativeContent(t *testing.T) {
-	view := func(c *ui.Context) { ui.Text(c, "hello") }
-	w, fw, _ := contentWindow(t, view)
-	onMain(func() { fb.SetPreferences(platform.Preferences{TextScale: 2}) })
-	defer onMain(func() { fb.SetPreferences(platform.Preferences{}) })
-	time.Sleep(20 * time.Millisecond)
-	w.outMu.Lock()
-	queued := len(w.held) + len(w.outbox)
-	w.outMu.Unlock()
-	if queued != 0 || len(fw.Scripts()) != 0 {
-		t.Errorf("preferences reached native content: %d queued events, scripts %q", queued, fw.Scripts())
-	}
-}
-
-// needsAppCalls are the calls that need the running app, which main may
-// not make before Run.
 var needsAppCalls = []struct {
 	name string
 	call func()
@@ -2122,6 +2443,7 @@ var needsAppCalls = []struct {
 	{"GlobalShortcut.Register", func() { GlobalShortcut.Register("CmdOrCtrl+Shift+K", func() {}) }},
 	{"NewTray", func() { NewTray(TrayOptions{}) }},
 	{"NotificationsSupported", func() { NotificationsSupported() }},
+	{"NotificationSendersSupported", func() { NotificationSendersSupported() }},
 	{"Notification.Show", func() { NewNotification(NotificationOptions{}).Show() }},
 	{"Power.KeepAwake", func() { Power.KeepAwake("test", false) }},
 	{"Power.IdleTime", func() { Power.IdleTime() }},
@@ -2134,9 +2456,6 @@ var needsAppCalls = []struct {
 	{"Menu.PopupAt", func() { NewMenu(nil).PopupAt(nil, 0, 0) }},
 }
 
-// TestQuitWhileLoopRuns: once the quit sequence has run, a loop that goes
-// on running does not keep the app: a later quit asks it to stop again,
-// and the app finishes and exits after stopGrace.
 func TestQuitWhileLoopRuns(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -2153,8 +2472,70 @@ func TestQuitWhileLoopRuns(t *testing.T) {
 	}
 }
 
-// stuckQuit is a helper process for TestQuitWhileLoopRuns: its event
-// loop does not stop when asked.
+func TestEndSession(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for mode, want := range map[string]string{
+		"fresh": "before true\nclose\nwill true\nquit\nended\n",
+		// The quit ran the sequence; its loop had not stopped yet.
+		"quit": "before false\nclose\nwill false\nquit\nended\n",
+	} {
+		cmd := exec.Command(exe, "-test.run=^$")
+		cmd.Env = append(os.Environ(), "MYGO_TEST_END_SESSION="+mode)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", mode, err, out)
+		}
+		if string(out) != want {
+			t.Errorf("%s: output:\n%s\nwant:\n%s", mode, out, want)
+		}
+	}
+}
+
+func endSession(mode string) {
+	fb.IgnoresQuit = true
+	stopGrace = 0
+	App.OnWindowAllClosed(func() { fmt.Println("all closed") })
+	App.OnBeforeQuit(func(e *QuitEvent) {
+		fmt.Println("before", e.SessionEnding)
+		if mode == "fresh" {
+			e.PreventDefault()
+		}
+	})
+	App.OnWillQuit(func(e *QuitEvent) {
+		fmt.Println("will", e.SessionEnding)
+		if mode == "fresh" {
+			e.PreventDefault()
+		}
+	})
+	App.OnQuit(func() { fmt.Println("quit") })
+	App.WhenReady(func() {
+		w := NewWindow(WindowOptions{})
+		w.OnClose(func(e *CloseEvent) {
+			fmt.Println("close")
+			if mode == "fresh" {
+				e.PreventDefault()
+			}
+		})
+		if mode == "quit" {
+			App.Quit() // its loop does not stop (IgnoresQuit)
+		}
+		postMain(func() {
+			fb.EndSession()
+			if !w.IsDestroyed() {
+				fmt.Println("the window is open")
+			}
+			fmt.Println("ended")
+			os.Exit(0)
+		})
+	})
+	App.Run()
+	fmt.Println("the loop stopped")
+	os.Exit(1)
+}
+
 func stuckQuit() {
 	fb.IgnoresQuit = true
 	stopGrace = 100 * time.Millisecond
@@ -2170,15 +2551,24 @@ func stuckQuit() {
 	os.Exit(1)
 }
 
-// beforeRun is a helper process for TestBeforeRun: it does what main may
-// do before Run, when the backend is not initialized, and what it may
-// not, then exits.
 func beforeRun() {
+	// The language, the user's languages and formats, asked off the main
+	// thread before Run, as an app's tests do: no loop runs to work them
+	// out on, which they must not wait for (TestBeforeRun's guard turns a
+	// hang into a failure).
+	fb.ClaimMainThread()
+	asked := make(chan string, 1)
+	go func() {
+		asked <- fmt.Sprintf("locale off the main thread: %s\npreferred off the main thread: %v\nregion off the main thread: %+v\n",
+			App.Locale(), App.PreferredLanguages(), App.Region())
+	}()
+	fmt.Print(<-asked)
 	// An event for a frontend, as an app of one declares, so that generate
 	// mode has a client to write.
 	NewEvent[int]("test:before-run")
 	// Settings, which Run applies.
 	Theme.SetSource(ThemeDark)
+	_ = Theme.SetGTKCSS("headerbar {}")
 	App.Dock.SetMenu(NewMenu([]*MenuItem{{Label: "New Window"}}))
 	// Calls that work without the running app.
 	App.Locale()
@@ -2196,6 +2586,7 @@ func beforeRun() {
 	}
 	App.WhenReady(func() {
 		fmt.Println("dark:", Theme.IsDark())
+		fmt.Println("gtk css:", fb.StyleSheet == "headerbar {}")
 		fmt.Println("dock menu:", fb.DockMenu != nil && fb.DockMenu.Items[0].Label == "New Window")
 		App.Quit()
 	})
@@ -2206,11 +2597,6 @@ func beforeRun() {
 	os.Exit(0)
 }
 
-// TestBeforeRun: main may make settings before Run, which apply once Run
-// has initialized the backend, while calls that need the running app fail
-// with a message naming them, the same on every platform rather than
-// crashing, hanging or doing nothing depending on it. Generate mode,
-// which never initializes the backend, still writes the client.
 func TestBeforeRun(t *testing.T) {
 	run := func(env ...string) string {
 		t.Helper()
@@ -2225,7 +2611,11 @@ func TestBeforeRun(t *testing.T) {
 		return string(out)
 	}
 	out := run()
-	wants := []string{"dark: true\n", "dock menu: true\n"}
+	wants := []string{
+		"locale off the main thread: en\n",
+		"preferred off the main thread: [en-US]\n",
+		"region off the main thread: {Locale:en-US FirstWeekday:Sunday HourCycle:12}\n",
+		"dark: true\n", "gtk css: true\n", "dock menu: true\n"}
 	for _, c := range needsAppCalls {
 		wants = append(wants, c.name+": mygo: "+c.name+" called before ")
 	}
@@ -2265,9 +2655,74 @@ func TestGlobalShortcut(t *testing.T) {
 	}
 }
 
-// TestGlobalShortcutRegisterRace: calls that register the same
-// accelerator at once bind it once, and Unregister leaves nothing of the
-// shortcut behind.
+// A shortcut's ID is what the desktop keeps it by, the accelerator
+// without one; two shortcuts cannot share one (#3158).
+func TestGlobalShortcutID(t *testing.T) {
+	defer GlobalShortcut.UnregisterAll()
+	opts := GlobalShortcutOptions{ID: "toggle-window", Description: "Show or hide the window"}
+	if err := GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+J", opts, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := GlobalShortcut.Register("CmdOrCtrl+Alt+K", func() {}); err != nil {
+		t.Fatal(err)
+	}
+	onMain(func() {
+		if id := fb.HotkeyID("CmdOrCtrl+Alt+J"); id != "toggle-window" {
+			t.Errorf("the desktop heard the ID %q", id)
+		}
+		if id := fb.HotkeyID("CmdOrCtrl+Alt+K"); id != "" {
+			t.Errorf("a shortcut without an ID got %q", id)
+		}
+	})
+	if err := GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+L", opts, func() {}); err == nil {
+		t.Error("a second shortcut took the same ID")
+	}
+	GlobalShortcut.Unregister("CmdOrCtrl+Alt+J")
+	if err := GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+L", opts, func() {}); err != nil {
+		t.Errorf("the ID of a shortcut that went: %v", err)
+	}
+}
+
+func TestGlobalShortcutKeys(t *testing.T) {
+	defer GlobalShortcut.UnregisterAll()
+	const acc = "CmdOrCtrl+Alt+."
+	var got []string
+	opts := GlobalShortcutOptions{Description: "Stop all", OnKeys: func(keys string) { got = append(got, keys) }}
+	if err := GlobalShortcut.RegisterWith(acc, opts, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := GlobalShortcut.Register("CmdOrCtrl+Alt+,", func() {}); err != nil {
+		t.Fatal(err)
+	}
+	onMain(func() {
+		if d := fb.HotkeyDescription(acc); d != "Stop all" {
+			t.Errorf("the desktop heard the description %q", d)
+		}
+		if d := fb.HotkeyDescription("CmdOrCtrl+Alt+,"); d != "" {
+			t.Errorf("a shortcut without a description got %q", d)
+		}
+		fb.BindHotkey("CmdOrCtrl+Alt+,", "Ctrl+Alt+,") // nobody listens
+		fb.BindHotkey(acc, "")                         // the user declined it
+		fb.BindHotkey(acc, "")                         // the desktop answers again as other shortcuts change
+		fb.BindHotkey(acc, "Meta+S")                   // the user picked keys in the desktop's settings
+		fb.BindHotkey(acc, "Meta+S")
+		fb.BindHotkey(acc, "")
+	})
+	if want := []string{"", "Meta+S", ""}; !slices.Equal(got, want) {
+		t.Errorf("the shortcut heard the keys %q, want %q", got, want)
+	}
+	// A shortcut registered again starts over: it hears keys it heard before.
+	got = nil
+	GlobalShortcut.Unregister(acc)
+	if err := GlobalShortcut.RegisterWith(acc, opts, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	onMain(func() { fb.BindHotkey(acc, "") })
+	if want := []string{""}; !slices.Equal(got, want) {
+		t.Errorf("registered again, the shortcut heard the keys %q, want %q", got, want)
+	}
+}
+
 func TestGlobalShortcutRegisterRace(t *testing.T) {
 	defer GlobalShortcut.UnregisterAll()
 	const acc = "CmdOrCtrl+Alt+Shift+J"
@@ -2299,8 +2754,6 @@ func TestGlobalShortcutRegisterRace(t *testing.T) {
 	}
 }
 
-// TestNotificationShowFails: Show returns what the backend answers, and
-// forgets a notification it could not show, which nothing will click.
 func TestNotificationShowFails(t *testing.T) {
 	onMain(func() { fb.NotificationError = ErrNotificationsDenied })
 	t.Cleanup(func() { onMain(func() { fb.NotificationError = nil }) })
@@ -2376,9 +2829,6 @@ func TestEncodeReply(t *testing.T) {
 	}
 }
 
-// TestSingleInstanceIdentifier checks that an app with another identifier
-// but the same name, as the development app of mygo dev that calls SetName,
-// does not hand over to the running one.
 func TestSingleInstanceIdentifier(t *testing.T) {
 	if !App.RequestSingleInstanceLock() {
 		t.Fatal("first instance did not get the lock")
@@ -2442,5 +2892,47 @@ func TestSingleInstance(t *testing.T) {
 		}
 	case <-time.After(wait.Guard):
 		t.Fatal("OnOpenURL not called for the forwarded URL")
+	}
+}
+
+// TestEvalWebViewDestroyed is TestEvalWindowCloses for a web view's page.
+func TestEvalWebViewDestroyed(t *testing.T) {
+	show := ui.NewSignal(true)
+	_, v, _, fv := webViewWindow(t, show)
+	asked := make(chan struct{})
+	fv.Window.AsyncFunction = func(string) (string, error) {
+		close(asked)
+		return "", fake.ErrNoReply
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := v.Page().Eval("1")
+		done <- err
+	}()
+	<-asked
+	v.Destroy()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errDestroyed) {
+			t.Errorf("Eval = %v", err)
+		}
+	case <-time.After(wait.Guard):
+		t.Fatal("Eval still waits for the page of a destroyed web view")
+	}
+}
+
+// TestThemePreferencesDoNotReachNativeContent checks that a window that
+// draws itself queues no event for a page it does not have.
+func TestThemePreferencesDoNotReachNativeContent(t *testing.T) {
+	view := func() { ui.Text("hello") }
+	w, fw, _ := contentWindow(t, view)
+	onMain(func() { fb.SetPreferences(platform.Preferences{TextScale: 2}) })
+	defer onMain(func() { fb.SetPreferences(platform.Preferences{}) })
+	time.Sleep(20 * time.Millisecond)
+	w.outMu.Lock()
+	queued := len(w.held) + len(w.outbox)
+	w.outMu.Unlock()
+	if queued != 0 || len(fw.Scripts()) != 0 {
+		t.Errorf("preferences reached native content: %d queued events, scripts %q", queued, fw.Scripts())
 	}
 }

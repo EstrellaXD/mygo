@@ -43,10 +43,12 @@ on the screen. Sizes and positions are in device-independent pixels.
 | `Content` | shows [native UI](ui/README.md) that MyGo draws, instead of a page |
 | `Width`, `Height` | the size of the window, or of what it shows with `UseContentSize` |
 | `X`, `Y` | the top-left corner; the window is centered when both are 0 |
+| `Position` | the top-left corner, taken as given even at 0, 0: the window is never centered, and `X`, `Y` are ignored |
 | `MinWidth`, `MinHeight`, `MaxWidth`, `MaxHeight` | limits of resizing; 0 means none |
 | `FitContent` | sizes the page area to its page's content, and follows it, within the limits above, as a [flyout's](#size-a-flyout-to-its-content) |
 | `StateKey` | remembers the window's bounds and state under this key, see [below](#remember-where-windows-were) |
 | `Hidden` | creates the window without showing it |
+| `ConsumeActivationClick` | spends the first click in a non-key window on making it key, without sending the press to its page, native UI or embedded WebViews (macOS, Windows); system window controls keep their behavior, while custom title-bar drag regions (`--app-region: drag`, `ui.Element.DragWindow`) require the window to be active first. On Windows, a page window without `Content` disables its WebView2 control while inactive, so wheel scrolling, hover and file drops do not reach it until the window is active; native UI and embedded WebViews keep all three while inactive. The default also sends the press to the content |
 | `Maximized`, `FullScreen` | creates it maximized or in full screen |
 | `Frameless` | no title bar and borders: the page draws them, see [custom title bars](frontend.md#custom-title-bars), or the [native UI](ui/windows.md) |
 | `TitleBarStyle` | hides the title bar but keeps the window buttons over the page, see [custom title bars](frontend.md#custom-title-bars), or over [native UI](ui/windows.md) |
@@ -54,16 +56,18 @@ on the screen. Sizes and positions are in device-independent pixels.
 | `TitleBarHeight` | the height of the title bar the page draws under the window buttons (Linux, Windows) |
 | `HideWindowButtons` | hides the window buttons of a hidden title bar, which keeps its resizing top edge, shadow and corners: the page draws its own and calls `Minimize`, `Maximize`, `Unmaximize` and `Close` |
 | `Transparent`, `Vibrancy` | a transparent window, and the material behind a transparent page or [native UI](ui/windows.md) (macOS, Windows 11 22H2): `VibrancyGlass` and `VibrancyGlassClear` are macOS 26's Liquid Glass. On Windows, a transparent window of native UI shows what is behind it where it draws nothing, and a window with a material has no menu bar: Alt and F10 open its menus in a popup |
-| `CornerRadius` | rounds a frameless window's corners: its content and material are cut to them on macOS, and Windows 11 gives it its own rounded corners |
+| `VibrancyTint` | tints Liquid Glass, in CSS syntax such as `"rgba(0, 122, 255, 0.3)"` or `"light-dark(...)"`; other materials and platforms ignore it (macOS 26). `SetVibrancyTint` changes it later |
+| `CornerRadius` | rounds a frameless window's corners: its content and material are cut to them on macOS, and Windows 11 gives it its own rounded corners. On Windows 10 and Linux, whose windows keep square corners, a `Transparent` one's native UI cuts its frames to the radius, as does a `Transparent` window's with a hidden title bar on Linux. On macOS a titled window's corners are drawn at the radius in place of the system's, through private AppKit methods: apps for the [Mac App Store](distribution.md#the-mac-app-store) should not give titled windows one |
 | `BackgroundColor` | fills the window until the page paints, in CSS syntax such as `"#1e1e1e"`, or `"light-dark(#f5f5f7, #1e1e1e)"` to follow the appearance |
 | `Opacity` | between 0 and 1 |
-| `DisableResize`, `DisableMove`, `DisableMinimize`, `DisableMaximize`, `DisableClose`, `DisableFullScreen`, `DisableShadow` | take abilities away. On Linux under Wayland, `DisableShadow` keeps a frameless window or a hidden title bar without the shadow and border GTK draws around them |
-| `AlwaysOnTop` | keeps the window above others |
+| `IgnoreMouseEvents` | creates the window letting the mouse through to what is behind it, as `SetIgnoreMouseEvents(true)` does later (see [click-through windows](#click-through-windows)) |
+| `DisableResize`, `DisableMove`, `DisableMinimize`, `DisableMaximize`, `DisableClose`, `DisableFocus`, `DisableFullScreen`, `DisableShadow` | take abilities away. `DisableFocus` keeps the window from taking focus or activating the app when shown or clicked — useful for HUDs and edge sensors; because it never takes keyboard focus, it cannot receive text input (desktop only; flyouts use `FlyoutOptions.Focusable`). On Linux under Wayland, `DisableShadow` keeps a frameless window or a hidden title bar without the shadow and border GTK draws around them. On Windows, a frameless window with `DisableShadow` and `DisableResize`, and no `CornerRadius`, shows nothing of the system's: it takes any size, below the 136 by 39 pixels Windows keeps windows with a caption at, and a panel keeps square corners |
+| `AlwaysOnTop` | keeps the window above others; under Wayland only a frameless one out of the taskbar, see [click-through windows](#click-through-windows) |
 | `SkipTaskbar` | leaves the window out of the taskbar (Linux, Windows) |
 | `AutoHideMenuBar` | shows the menu bar only while the keyboard is in it, from Alt or F10 (Linux, Windows), see [the menu bar](menus.md#the-menu-bar) |
 | `Parent`, `Modal` | a child window, modal to its parent, a [flyout](#a-dialog-over-a-flyout) too; for one placed next to a part of it, see [flyouts](#flyouts) |
 | `Panel` | the window of a launcher or a quick entry, floating above all apps, see [panels](#panels) |
-| `Page` | the options of the window's [page](#pages): its preload script, trusted origins, web inspector, zoom, user agent and its suffix, swipes and pinches |
+| `Page` | the options of the window's [page](#pages): its preload script, trusted origins, web inspector, zoom, user agent and its suffix, swipes, pinches and the user's zoom |
 
 ## Show windows without flashing
 
@@ -88,8 +92,8 @@ The view of native UI first runs once `NewWindow` returned, so it can use
 the window `NewWindow` returns:
 
 ```go
-app.win = mygo.NewWindow(mygo.WindowOptions{Content: ui.View(func(c *ui.Context) {
-	ui.Text(c, app.win.Title()) // never nil
+app.win = mygo.NewWindow(mygo.WindowOptions{Content: ui.View(func() {
+	ui.Text(app.win.Title()) // never nil
 })})
 ```
 
@@ -108,7 +112,8 @@ With a `StateKey`, a window remembers its position, size, and maximized and
 full screen state in `window-state.json` in the user data directory, which
 is written when the window closes and when the app quits. The next window
 created with the same key, at the next launch for example, gets them back,
-as long as it would show on a connected display. They override `X`, `Y`,
+as long as it would show on a connected display, no larger than that
+display's work area and with its title bar inside it. They override `X`, `Y`,
 `Width`, `Height`, `UseContentSize`, `Maximized` and `FullScreen`, which
 stay the defaults of the first launch. Give each kind of window its own key:
 `"main"`, `"preferences"`.
@@ -154,6 +159,25 @@ created, and saves them all when such a window closes and when the app
 quits, on the main thread. Windows open with their options when there are
 no states or loading them fails; a save that fails is tried again the next
 time.
+
+In a quit, the states are saved after the `OnBeforeQuit` listeners have
+run, as each window closes, and once more after the event loop has
+stopped, right before the `OnQuit` listeners run. A "Reset settings"
+action that removed `window-state.json`, or the states from its own store,
+would see them written again. `App.ClearWindowStates()` forgets them for
+good instead: it saves no states, an empty map for a `WindowStateStore`,
+and the windows save theirs no more until the app exits. The windows open
+keep their bounds, and those created afterwards, as at the next launch,
+get their options. It can be called at any time, from a quit listener
+too:
+
+```go
+mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+	if resetRequested {
+		_ = mygo.App.ClearWindowStates()
+	}
+})
+```
 
 ### Bring a page back
 
@@ -214,8 +238,27 @@ win.Hide()              // Show, ShowInactive (without focusing), IsVisible
 win.Focus()             // Blur, IsFocused
 ```
 
+`IsVisible` tells whether `Show` showed the window and `Hide` did not hide
+it since: a minimized window is still visible, on every platform, as is one
+covered by others or on another desktop. `IsMinimized` tells that it is
+minimized, and in a window of native UI,
+[`Context.WindowHidden`](ui/windows.md#active-hidden-and-region) whether any of it shows on screen.
+
+`CornerRadius` returns the radius the window's corners are rounded to on
+screen, in DIPs, for content inset from the window's edges to round its own
+corners concentric with them: a card inset by 8 takes `CornerRadius() - 8`.
+On macOS it is a frameless window's `CornerRadius`, or the corners the system
+draws the window with, which depend on the system and the title bar (on
+macOS 26, 26 with `TitleBarHiddenInset`'s toolbar and 16 without one). On
+Windows 11 it is 8. It is 0 where the corners are square: in full screen, a
+maximized window on Windows, on Linux, in browsers.
+
+```go
+inner := max(win.CornerRadius()-8, 0) // a card 8 DIPs in from the edges
+```
+
 Sizes and positions are in the window's DIPs, whatever the zoom of its
-page (`Page.SetZoomFactor`) or of its [native UI](ui/windows.md#zoom):
+page (`Page.SetZoomFactor`) or of its [native UI](ui/windows.md#not-yet-in-10):
 at a zoom of 1.25, a page area of 1000 DIPs shows 800 of the page's CSS
 pixels, or of the view's DIPs. `Bounds`, `ContentBounds`, `Size`,
 `ContentSize` and `Position` read them back;
@@ -230,7 +273,8 @@ Other properties:
 
 - `SetTitle`, `SetResizable`, `SetMovable`, `SetMinimizable`,
   `SetMaximizable`, `SetClosable`, `SetMinimumSize`, `SetMaximumSize`,
-  `SetAlwaysOnTop`, `SetOpacity`, `SetHasShadow`, `SetBackgroundColor` and
+  `SetAspectRatio`, `SetAlwaysOnTop`, `SetOpacity`, `SetHasShadow`,
+  `SetBackgroundColor` and
   `SetVibrancy` change what the options set. On Windows, `SetVibrancy`
   changes the material of a window created with one, and shows none in
   other windows. On Linux, a window keeps the shadow it was created with
@@ -247,7 +291,10 @@ Other properties:
   regular apps there, but [panels](#panels).
 - `SetContentProtection(true)` keeps it out of screenshots and screen
   recordings.
-- `SetIgnoreMouseEvents(true)` lets clicks through to what is behind it.
+- `SetIgnoreMouseEvents(true)` lets clicks through to what is behind it,
+  which `IgnoresMouseEvents` reads back, and `SetInputRegion` all of them
+  but those on parts of it (see
+  [click-through windows](#click-through-windows)).
 - `SetActiveAppearance(true)` keeps the window drawn as active while
   another app is in front (macOS), so that the clear Liquid Glass
   (`VibrancyGlassClear`) of a panel floating over it stays clear. It uses a
@@ -273,6 +320,29 @@ Other properties:
 - `FlashFrame(true)` asks for attention: the taskbar button flashes
   (Windows), the window is marked urgent (Linux) or the Dock icon bounces
   (macOS).
+- `SetAspectRatio(16.0 / 9.0)` keeps the content at a width/height ratio
+  while the user resizes the window, as a video player keeps its picture's
+  shape; `SetAspectRatio(0)` frees it again. `SetBounds`, maximizing and
+  full screen are not constrained. On Linux the window manager honors the
+  ratio on X11; a Wayland compositor may not.
+- `SetThumbBar` puts a thumbnail toolbar under the window's live preview
+  in the taskbar (Windows): a row of up to 7 small buttons, each with a
+  PNG icon, a tooltip and a state:
+
+  ```go
+  win.SetThumbBar([]mygo.ThumbButton{
+      {Icon: back, ToolTip: "Back", Click: func(b *mygo.ThumbButton, win *mygo.Window) { goBack() }},
+      {Icon: play, ToolTip: "Play", Click: func(b *mygo.ThumbButton, win *mygo.Window) { play() }},
+  })
+  ```
+
+  The first call fixes the buttons' count and order (what the shell's
+  `ThumbBarAddButtons` allows); later calls update their icons (passing
+  new PNGs, or nil / the same PNGs to keep them), tooltips, `Disabled`
+  and `Hidden` state, and replace their `Click` functions. Buttons that
+  matter most come first: the toolbar is cut from the right where it does
+  not fit. The Click of a button runs on the main thread. On the other
+  platforms `SetThumbBar` reports `errors.ErrUnsupported`.
 
 ## Active and inactive windows
 
@@ -289,7 +359,7 @@ so that users tell at a glance which window has it, and MyGo's do too:
   their window is inactive, for CSS, and `windowActive()` of
   `mygo-runtime` (see [inactive windows](frontend.md#inactive-windows)).
 - Native UI reads `c.WindowActive()`, and its built-in widgets fade their
-  accent to gray (see [native UI](ui/windows.md#active-and-inactive-windows)).
+  accent to gray (see [native UI](ui/windows.md#active-hidden-and-region)).
 
 A window's focusable flyout taking the keyboard leaves the window active:
 on Windows its title bar and Mica stay active too. A window that never had
@@ -321,7 +391,7 @@ flyout too: see [a dialog over a flyout](#a-dialog-over-a-flyout).
 
 ## Flyouts
 
-A flyout is a window without a frame, a background or a taskbar button,
+A flyout is a window without a frame or a taskbar button,
 owned by its parent and placed next to a rectangle of it, its anchor: the
 list of a combo box, a hover card, a popover with a form. Unlike an
 [overlay](ui/overlays.md) of native UI or a popover of the page, it may
@@ -340,6 +410,10 @@ fl := mygo.NewFlyout(mygo.FlyoutOptions{
 	Content:   ui.View(app.suggestions),
 })
 ```
+
+`BackgroundColor` fills the flyout behind its page or native UI, in the
+syntax of `WindowOptions.BackgroundColor`, and makes it opaque instead of
+transparent.
 
 The anchor is in DIPs relative to the parent's content area, which is
 what `ui.Element.Bounds` gives for the element that opens the flyout; a
@@ -382,21 +456,30 @@ neither a border nor rounded corners there).
 
 On macOS, `Popover` gives it the look of the system's popovers instead: it
 shows in an `NSPopover`, which draws its material, rounded corners and an
-arrow pointing at the middle of the anchor, and animates. AppKit places it
+arrow pointing at the middle of the anchor, and animates. The material and
+arrow follow the application's theme, including changes while open; a tray's
+menu-bar contrast appearance does not override them. AppKit places it
 on the side `Placement` names, or the opposite one; the rest of the
 placement, and `Gap`, do not apply. As AppKit's popovers do, it has the
 keyboard while it shows, and with `Focusable` it closes as the user clicks
 elsewhere. Its content draws no background over the material: in native
-UI, `c.Vibrancy()` reports it, so a view draws its own panel elsewhere:
+UI, `c.Vibrancy()` reports it, so a view draws its own panel elsewhere.
+`BackgroundColor` replaces the material with that color, arrow included
+(macOS 14), and `c.Vibrancy()` then reports none:
 
 ```go
-func (app *App) about(c *ui.Context) {
-	c.Root().Background(ui.Transparent)
-	box := ui.Column(c).Fill() // over the popover's material
-	if !c.Vibrancy() {
-		box = ui.Column(c).Fill().Background(c.Theme().Surface).Radius(10)
-	}
-	box.Padding(12).Children(func() { ui.Text(c, "MyGo") })
+var panel = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12))
+
+func (app *App) about() {
+	c := ui.Current()
+	vibrant := c.Vibrancy()
+	c.Root().Style(s.Background(s.Transparent))
+	ui.Column().Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return panel // over the popover's material
+		}
+		return s.Of(panel, s.Background(s.Palette.Surface), s.Radius(10))
+	})).Children(func() { ui.Text("MyGo") })
 }
 ```
 
@@ -453,7 +536,7 @@ then on closes as it loses it again. Closing the flyout, as a click on
 the tray icon may, closes the window.
 
 ```go
-if ui.Button(c, "Quit…").Clicked() {
+ui.Button("Quit…").OnClick(func() {
 	mygo.NewWindow(mygo.WindowOptions{
 		Title:          "Quit?",
 		Parent:         panel,
@@ -464,7 +547,7 @@ if ui.Button(c, "Quit…").Clicked() {
 		DisableResize:  true,
 		Content:        ui.View(app.confirmQuit),
 	})
-}
+})
 ```
 
 On macOS the window is no sheet of the flyout, which a sheet would hang
@@ -515,13 +598,13 @@ fl := mygo.NewFlyout(mygo.FlyoutOptions{
 	FitContent: true,
 	MinWidth:   260,
 	MaxHeight:  480,
-	Content: ui.View(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(12).Gap(8).Children(func() {
-			ui.Text(c, "Nodes")
-			ui.Scroll(c).Grow(1).Children(func() { app.nodes(c) })
-			if app.err != nil {
-				ui.Text(c, app.err.Error())
-			}
+	Content: ui.View(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
+			ui.Text("Nodes")
+			ui.ScrollView().Style(s.Grow(1)).Children(app.nodes)
+			ui.Show(func() bool { return app.err.Get() != "" }, func() {
+				ui.Text(app.err) // a signal the app sets as it fails
+			})
 		})
 	}),
 })
@@ -531,7 +614,7 @@ Each frame measures its root's content as it lays it out, as CSS sizes
 `width: fit-content; height: auto`: its widest line of children
 (max-content), within `MinWidth` and `MaxWidth` and the work area, and
 its height at that width, within `MinHeight` and `MaxHeight`, beyond
-which a `Scroll` in it scrolls: `Fill` and `Grow` take the flyout's size
+which a `ScrollView` in it scrolls: `s.Fill` and `Grow` take the flyout's size
 as it lays out, and measure as their content. Elements placed `Absolute`, as menus and
 toasts, take none of it. A frame that measures another size resizes the
 flyout, placed again against its anchor (flipping where the work area
@@ -581,6 +664,8 @@ hides. Clicks in the panel leave it active too.
 ```go
 mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory) // no Dock icon (macOS)
 mygo.App.OnWindowAllClosed(func() {})                     // keep running with no window
+var quitting bool // a quit closes the panel
+mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting = true })
 
 mygo.App.WhenReady(func() {
 	panel := mygo.NewWindow(mygo.WindowOptions{
@@ -594,10 +679,13 @@ mygo.App.WhenReady(func() {
 		URL:         "/launcher",
 	})
 	// Hide rather than close, so that it shows at once the next time:
-	// on Escape, Cmd-W or Alt-F4, and as the user goes elsewhere.
+	// on Escape, Cmd-W or Alt-F4, and as the user goes elsewhere. A quit
+	// closes it: a window kept open cancels the quit.
 	panel.OnClose(func(e *mygo.CloseEvent) {
-		e.PreventDefault()
-		panel.Hide()
+		if !quitting {
+			e.PreventDefault()
+			panel.Hide()
+		}
 	})
 	panel.OnBlur(panel.Hide)
 
@@ -632,9 +720,9 @@ How each platform shows them:
 
 | | macOS | Linux | Windows |
 |---|---|---|---|
-| window | an `NSPanel` with the nonactivating style, never the main window | a utility window (`_NET_WM_WINDOW_TYPE_UTILITY`), kept above, out of the taskbar and the pager; a surface of the overlay layer under Wayland (gtk-layer-shell) | a topmost tool window (`WS_EX_TOOLWINDOW`), owned by a hidden window, so it never has a taskbar button, with Windows 11's rounded corners |
+| window | an `NSPanel` with the nonactivating style, never the main window | a utility window (`_NET_WM_WINDOW_TYPE_UTILITY`), kept above, out of the taskbar and the pager; a surface of the overlay layer under Wayland (gtk-layer-shell) | a topmost tool window (`WS_EX_TOOLWINDOW`), owned by a hidden window, so it never has a taskbar button, with Windows 11's rounded corners, but frameless with `DisableShadow` and `DisableResize` |
 | workspaces | every Space, as a full-screen auxiliary (`CanJoinAllSpaces`, `FullScreenAuxiliary`), out of Mission Control and the window cycle | every workspace (sticky) | the virtual desktop it shows on |
-| keyboard | the key window, the app staying inactive | the active window; on a layer surface, exclusively while it shows | the foreground window, which the key press of a global shortcut lets it take |
+| keyboard | the key window, the app staying inactive | the active window; on a layer surface, exclusively while it shows, or on demand when `ShowInactive` shows it, which on KWin it asks for only at the first press on it | the foreground window, which the key press of a global shortcut lets it take |
 
 Under Wayland, where apps neither place nor raise their windows, a panel
 is a surface of the layer shell where the compositor speaks the protocol
@@ -647,6 +735,67 @@ keys from the start: it is blurred only as it hides, so close it on
 Escape, which the user presses there. Elsewhere, as on GNOME, which has no
 layer shell, it is a window as others: the compositor decides where it
 shows and what is above it.
+
+## Click-through windows
+
+A desktop pet is a frameless, transparent window always on top, which
+shows a character, and a speech bubble now and then: clicks on them reach
+the app, and clicks anywhere else the window or the desktop under it, as
+if the pet's window were not there. `SetInputRegion` gives the window the
+rectangles that take the mouse, in DIPs from the top-left corner of its
+content; presses, moves and the wheel elsewhere go through to what is
+behind it:
+
+```go
+pet := mygo.NewWindow(mygo.WindowOptions{
+	Frameless:   true,
+	Transparent: true,
+	AlwaysOnTop: true,
+	SkipTaskbar: true,
+	Width:       320,
+	Height:      240,
+	Content:     ui.View(app.pet),
+})
+character := mygo.Rectangle{X: 200, Y: 120, Width: 110, Height: 110}
+pet.SetInputRegion([]mygo.Rectangle{character})
+
+// The bubble shows: it takes clicks too, until it goes.
+pet.SetInputRegion([]mygo.Rectangle{character, {X: 10, Y: 10, Width: 220, Height: 90}})
+```
+
+Set the region again as what takes clicks moves or changes size: the
+rectangles stay where they were in the window, which may move as a whole
+(`SetPosition`, or `StartDrag` from the character). A page finds its
+rectangles with `getBoundingClientRect` and sends them through a bound
+method; native UI with an element's `Bounds`. `SetInputRegion(nil)` gives
+the window the mouse everywhere again, as it starts, and an empty slice
+lets it all through, as `SetIgnoreMouseEvents(true)` does, which wins
+over the region while it is set. `PassThrough` in native UI is another
+thing: it lets the pointer through an element to what the window shows
+under it, never to another window.
+
+How each platform does it:
+
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| region | the window lets the mouse through (`ignoresMouseEvents`) while the pointer is outside the rectangles, switched as it moves, from monitors of the pointer's moves in the app and in other apps | the window's input shape: X11's SHAPE extension, Wayland's input region | the window lets the mouse through (layered, `WS_EX_TRANSPARENT`) while the cursor is outside the rectangles, which a timer asks at each tick of the system's clock (15.6 ms) while the window shows |
+
+On macOS and Windows a button held keeps the window as it is: a drag that
+started on the character ends there, as one that started on what is
+behind ends there, and the release settles which takes the mouse next.
+
+Under Wayland, which ignores keep-above, such a window, frameless,
+`AlwaysOnTop` and `SkipTaskbar`, nobody's child, is a surface of the layer
+shell as [panels](#panels) are, where the compositor speaks the protocol
+(KDE Plasma, Sway, Hyprland, COSMIC…) and `libgtk-layer-shell.so.0` is
+installed: on the overlay layer, above full-screen windows too, out of the
+taskbar, where its bounds put it whatever the desktop's panels reserve,
+and taking the keyboard only when clicked, so that the app under it keeps
+it. It stays above until it closes: `SetAlwaysOnTop(false)` cannot make a
+layer surface a window again, so an app that lets the user turn it off
+opens the window again without `AlwaysOnTop`. Elsewhere, as on GNOME, which has no layer shell, it is a window as
+others, which other windows may cover; under XWayland (`GDK_BACKEND=x11`)
+GNOME keeps it above, full-screen windows too.
 
 ## Events
 
@@ -662,7 +811,7 @@ slow work. Each `On…` method returns a function that removes the listener.
 | `OnResize`, `OnMove` | it was resized or moved |
 | `OnMaximize`, `OnUnmaximize`, `OnMinimize`, `OnRestore` | its state changed |
 | `OnEnterFullScreen`, `OnLeaveFullScreen` | it entered or left full screen |
-| `OnReadyToShow` | its first page is ready to be displayed, or its native UI drew its first frame |
+| `OnReadyToShow` | its first page is ready to be displayed or failed to load (unless an `OnDidFailLoad` listener loaded another page, which it then waits for), or its native UI drew its first frame |
 | `OnFileDrop` | files were dropped on its page, see [dropped files](frontend.md#dropped-files), or on native UI that did not take them, see [dropped files](ui/input.md#dropped-files) |
 
 Ask before closing a window with unsaved changes:
@@ -729,6 +878,7 @@ mygo.NewWindow(mygo.WindowOptions{
 | `PictureInPicture` | lets the page's videos go into picture in picture, see [picture in picture](#picture-in-picture) (macOS; WebView2 lets them already) |
 | `SwipeNavigation` | a horizontal swipe goes back and forward through the page's history, as in browsers, see [gestures](#swipes-and-pinches) |
 | `PinchZoom` | a pinch magnifies the page, as in browsers, see [gestures](#swipes-and-pinches) |
+| `ZoomControl` | the user zooms the page with Ctrl+wheel, as in browsers, see [the user's zoom](#the-users-zoom) |
 | `UserAgentSuffix` | appended to the user agent instead of replacing it, which `UserAgent` does, such as `"MyApp/1.2"`; it appends to `UserAgent` too, and `SetUserAgent` keeps it, and leading and trailing spaces are trimmed |
 | `ContentRules` | rules that block what the page loads and hide parts of it, see [blocking content](#blocking-content) |
 | `BackgroundThrottling` | `ThrottlingOn` (the web view's own) or `ThrottlingOff`, which keeps the page running while its window is hidden, minimized or covered, see [background pages](#background-pages) |
@@ -743,9 +893,9 @@ Page events, on `win.Page()`:
 
 | Event | When |
 |---|---|
-| `OnWillNavigate(func(e *mygo.NavigateEvent))` | the page is about to navigate, for example after a click on a link; `e.PreventDefault()` cancels it. `e.UserInitiated` says whether a user's gesture started it, a click on a link or a click whose handler sets `location.href`, or the page's script did on its own. Not called for `LoadURL` and its siblings. |
+| `OnWillNavigate(func(e *mygo.NavigateEvent))` | the page is about to navigate, for example after a click on a link; `e.PreventDefault()` cancels it. `e.UserInitiated` says whether a user's gesture started it, a click on a link or a click whose handler sets `location.href`, or the page's script did on its own. Not called for `LoadURL` and its siblings, nor for the page's iframes, except on Linux before WebKitGTK 2.56, which tells no navigation's frame: there it is called for an iframe's too, but a `srcdoc` one's. |
 | `OnDidNavigate(func(url string))` | a navigation committed |
-| `OnDOMReady` | the page's DOM is ready (`DOMContentLoaded`) |
+| `OnDOMReady` | the page's DOM is ready (`DOMContentLoaded`), or the web view shows the page again as it was left, on Back or Forward |
 | `OnDidFinishLoad` | the page finished loading |
 | `OnDidFailLoad(func(err *mygo.LoadError))` | the page failed to load |
 | `OnPageTitleUpdated(func(e *mygo.TitleEvent))` | the page's `<title>` changed; preventing the event keeps the window title as it is |
@@ -797,6 +947,47 @@ size, as it is.
 WebKitGTK and WebView2 have pinches, and WebView2 swipes, on by default:
 MyGo turns them off unless the page asks for them.
 
+### Form autofill
+
+WebView2 saves what is typed into a page's fields and offers those values
+when a field is focused. MyGo turns that off
+(`ICoreWebView2Settings4`'s `IsGeneralAutofillEnabled`), as WKWebView and
+WebKitGTK keep no form history. The setting belongs to the profile, so
+every page of a session has it off, a window's and a
+[web view's](ui/web-view.md) alike. A WebView2 Runtime without Settings4
+(before 1.0.902.49) keeps its own behavior, which is on. Saving passwords
+stays off, which is already WebView2's default.
+
+### The user's zoom
+
+A page zooms as the app zooms it, with `ZoomFactor` and `SetZoomFactor` or
+the zoom items of a View menu (`RoleZoomIn`, `RoleZoomOut` and
+`RoleResetZoom`, the default menu's on macOS too), and not as the user
+does in a browser, as desktop apps do: an app whose pages are its UI keeps
+them at the size it laid them out at. `ZoomControl` lets the user zoom the
+page too, for a window's page and a [web view's](ui/web-view.md) alike:
+
+```go
+mygo.NewWindow(mygo.WindowOptions{
+	URL:  "/manual/",
+	Page: mygo.PageOptions{ZoomControl: true},
+})
+```
+
+| | `ZoomControl` |
+|---|---|
+| Windows | Ctrl+wheel, and Ctrl+Plus and Ctrl+Minus where WebView2's own keys are on, which come with the [inspector](frontend.md#the-web-inspector) (`IsZoomControlEnabled`) |
+| macOS | nothing: WKWebView zooms on no key or wheel itself |
+| Linux | nothing: WebKitGTK zooms on no key or wheel itself |
+
+`Page.ZoomFactor` reports the user's zoom, and the page hears it as it
+hears `SetZoomFactor`'s. WebView2 keeps a zoom per site: as the page
+navigates to another site, it may put back the one that site had, and
+`ZoomFactor` follows that too.
+
+Before `ZoomControl`, WebView2 let the user zoom every page with Ctrl+wheel:
+a page that should still zoom so sets it.
+
 ### The theme color
 
 `ThemeColor` returns the page's theme color, its `<meta name="theme-color">`,
@@ -810,7 +1001,7 @@ page.OnThemeColorChanged(func(c color.NRGBA, ok bool) {
 	if !ok {
 		c = defaultToolbarColor // the page has none
 	}
-	toolbar.SetBackground(ui.RGB(c.R, c.G, c.B))
+	toolbarColor.Set(s.RGB(c.R, c.G, c.B)) // a signal the toolbar's style reads
 })
 ```
 
@@ -1098,6 +1289,37 @@ win.Page().OnDownloadDone(func(d *mygo.Download) {
 })
 ```
 
+`mygo.ControlDownload` returns the controls of the download an event
+announces, as WebView2's `DownloadStarting` and Electron's `will-download`
+hand theirs out: `OnProgress` reports the bytes received of the total the
+server announced (0 when unknown), and `Pause`, `Resume` and `Cancel`
+control it. Call it from the `OnWillDownload` listener, which can keep the
+controls for later:
+
+```go
+win.Page().OnWillDownload(func(e *mygo.DownloadEvent) {
+	c := mygo.ControlDownload(e)
+	c.OnProgress(func(received, total int64) {
+		updateBar(received, total)
+	})
+	pauseButton.OnClick(func() { c.Pause() })
+	cancelButton.OnClick(c.Cancel)
+})
+```
+
+The controls are a function rather than methods of `DownloadEvent` so that
+apps that never control a download link none of their code.
+Downloads of the app's own schemes, which MyGo serves itself, pause and
+resume everywhere; of the engine's downloads, only Windows can pause and
+resume them: macOS's WKWebView and Linux's WebKitGTK can only cancel, and
+`Pause` returns `ErrUnsupported` there. The controls act once the download
+runs: `Pause`, `Resume` and `Cancel` reach nothing in the listener (prevent
+the event to cancel the download there), nor after it ended, while
+`OnProgress` can be called there. `OnDownloadDone` still reports how it
+ended: a canceled download with an error that wraps
+`mygo.ErrDownloadCanceled`, so an app can tell it from a failure. A
+failed download ends with `Err` set.
+
 ### Permissions
 
 Pages ask for the camera, the microphone, the location or notifications.
@@ -1165,7 +1387,32 @@ win.Page().SetCertificateErrorHandler(func(e mygo.CertificateError) bool {
 
 On Linux only the page itself is asked about, not what it loads, and on
 Linux and Windows a certificate allowed for a host stays allowed in every
-window until the app quits. Client certificates are left to the system.
+window until the app quits.
+
+A server, or a proxy, can also ask for the client's certificate before it
+serves the page (mutual TLS). `Page.SetClientCertificateHandler` answers
+with one of the certificates the platform offers, or with an empty
+`ClientCertificateResponse` to refuse, which fails the load as when a
+user dismisses a browser's prompt:
+
+```go
+win.Page().SetClientCertificateHandler(func(req mygo.ClientCertificateRequest) mygo.ClientCertificateResponse {
+	for _, c := range req.Certificates {
+		if c.Subject == "CN=alice" {
+			return mygo.ClientCertificateResponse{Certificate: c}
+		}
+	}
+	return mygo.ClientCertificateResponse{}
+})
+```
+
+What is offered is the platform's: WebView2's mutually trusted
+certificates on Windows, the keychain's identities on macOS. WebKitGTK
+lists none, so on Linux `Certificates` is empty and a handler can only
+refuse; without a handler each platform shows its own choice (WebView2's
+dialog, WebKitGTK's chooser; macOS never asks). A refusal on Linux ends
+the load as a cancellation, which `OnDidFinishLoad` reports and
+`OnDidFailLoad` does not.
 
 ### Blocking content
 
@@ -1249,6 +1496,29 @@ pid := win.Page().ProcessID()
 It is 0 too before the web view has started a process, after the window
 closed, and for a window showing native UI.
 
+`GPUProcessID` returns the ID of the process that does the page's graphics
+and media. On macOS that is where the page's sound comes out, so an app
+that shows what a page plays (a music player's visualizer, say) can capture
+it with a Core Audio process tap (`CATapDescription`, macOS 14.2 and
+later), which needs the process's ID:
+
+```go
+pid := win.Page().GPUProcessID()
+```
+
+| Platform | The process |
+|---|---|
+| macOS | WebKit's GPU process (`com.apple.WebKit.GPU`), which plays the page's audio and video, from WebKit's private `_gpuProcessIdentifier`; 0 if WebKit doesn't answer it or hasn't started the process yet, which it does once a page first needs it, to play media or draw with the GPU |
+| Windows | WebView2's GPU process (`msedgewebview2.exe --type=gpu-process`), a child of `ProcessID`'s browser process, from `ICoreWebView2Environment8`'s `GetProcessInfos`; 0 on runtimes without it. WebView2 plays sound from its audio service, a utility process, not this one: capture the tree of `ProcessID`'s process for it (process loopback) |
+| Linux | none: WebKitGTK has no API for its GPU process, so it is always 0 |
+| Browsers | none: always 0 |
+
+It is 0 too before the web view has started a process, after the window
+closed, and for a window showing native UI. The app's web views may share
+the process, and it gets a new ID each time the app runs and whenever the
+web view starts it again, after it crashed or exited, so ask again rather
+than keep the ID.
+
 ## Finding windows
 
 - `mygo.Windows()` lists the open windows, `mygo.FocusedWindow()` returns
@@ -1260,6 +1530,49 @@ closed, and for a window showing native UI.
   the `r.Context()` of a request to a custom scheme, they return the
   window and the page that made it.
 - `mygo.App.OnWindowCreated` is called for every new window.
+
+## GTK's style on Linux
+
+On Linux, GTK draws part of a window's frame itself, in the desktop's
+GTK 4 theme: the title bar and decorations of a window the desktop leaves
+to decorate itself (GNOME on Wayland), the shadow and border GTK puts
+around a frameless window or a hidden title bar on Wayland, and the title
+buttons of a hidden title bar; its menus and dialogs too.
+`mygo.Theme.SetGTKCSS` styles them with a GTK 4 style sheet of the app's,
+for a frame that matches the rest of the desktop, such as flat header
+bars and round title buttons:
+
+```go
+const flatFrame = `
+window.csd { border-radius: 12px; box-shadow: 0 3px 9px 1px rgba(0, 0, 0, .28); }
+headerbar { min-height: 46px; padding: 0 6px; background-color: #f9fafb;
+            background-image: none; border-width: 0; box-shadow: none; }
+windowcontrols button { min-width: 24px; min-height: 24px; margin: 0 3px; padding: 0;
+                        border: none; border-radius: 9999px; background-color: transparent; }
+`
+
+if err := mygo.Theme.SetGTKCSS(flatFrame); err != nil {
+	log.Print(err) // the sheet does not parse
+}
+```
+
+- GTK takes the sheet at the user's priority
+  (`GTK_STYLE_PROVIDER_PRIORITY_USER`): its rules win over the theme's,
+  MyGo's own and those of the user's `~/.config/gtk-4.0/gtk.css`.
+- Another call replaces the sheet, as a switch of the app's theme does, and
+  `""` removes it. A sheet that does not parse returns GTK's error, with
+  where it is, and the sheet set before stays.
+- It may be called from any goroutine, before `App.Run` too: other
+  goroutines wait for Run to load the sheet, and main's sheet waits for
+  Run, which logs its error, as no call is left to return it.
+- Pages and native UI never see it: MyGo draws them, and pages have their
+  own CSS. On macOS, Windows and in browsers it does nothing and returns
+  nil.
+
+A window that needs its corners rounded with a shape of its own draws
+them itself: a `Frameless`, `Transparent` window, which GTK leaves
+undecorated, without its shadow, whose page or native UI rounds its own
+background, under a compositing window manager or on Wayland.
 
 ## Native access
 

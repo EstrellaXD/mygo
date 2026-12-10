@@ -33,9 +33,16 @@ const (
 	Math
 	// FootnoteRef refers to the footnote labelled Text.
 	FootnoteRef
+	// Mention mentions a person or a team, written in Text as @octocat or
+	// @github/docs (ExtMentions); Login returns whom.
+	Mention
+	// Reference refers to an issue or a pull request, written in Text as
+	// #123, GH-123 or octocat/hello#123 (ExtReferences); Ref returns
+	// which.
+	Reference
 )
 
-var inlineNames = [...]string{"text", "soft break", "line break", "code", "emphasis", "strong", "strikethrough", "link", "image", "HTML", "math", "footnote reference"}
+var inlineNames = [...]string{"text", "soft break", "line break", "code", "emphasis", "strong", "strikethrough", "link", "image", "HTML", "math", "footnote reference", "mention", "reference"}
 
 func (k InlineKind) String() string {
 	if int(k) < len(inlineNames) {
@@ -48,8 +55,8 @@ func (k InlineKind) String() string {
 // order, an inline's children right after it, up to its Next.
 type Inline struct {
 	Kind InlineKind
-	// Text is the literal of Text, Code, HTML and Math, and the label of
-	// a FootnoteRef.
+	// Text is the literal of Text, Code, HTML and Math, the label of a
+	// FootnoteRef, and a Mention or a Reference as written.
 	Text string
 	// Dest and Title are a link's or an image's.
 	Dest, Title string
@@ -161,6 +168,9 @@ type inlineParser struct {
 	// nothing closes up to the end of the text, or -1.
 	openMath, hide, openDollar int
 	labels                     []string
+	// refBytes are which bytes that may start a mention or a reference
+	// the text holds (referenceBytes).
+	refBytes uint8
 	// leftover are the openers no closer matched, for healing.
 	leftover []delim
 	probe    bool
@@ -218,6 +228,9 @@ func (ip *inlineParser) run(s string) {
 	ip.joinTexts(0)
 	if ip.ext&ExtAutolinks != 0 && strings.IndexByte(s, '@') >= 0 {
 		ip.emailLinks(0, false)
+	}
+	if ip.refBytes = referenceBytes(s, ip.ext); ip.refBytes != 0 {
+		ip.references(0, 0)
 	}
 	ip.d.steps += ip.html.steps
 }
@@ -538,7 +551,9 @@ func (ip *inlineParser) scanCloseBackticks(n int) int {
 			j++
 		}
 		m := j - i
-		if m <= maxBackticks {
+		// Once a scan reached the end, each length's last run is known;
+		// a scan that stops sooner must not take it back.
+		if m <= maxBackticks && !ip.scannedBackticks {
 			ip.backticks[m] = i
 		}
 		if m == n {
@@ -582,17 +597,23 @@ func (ip *inlineParser) parseDollar() bool {
 	if ip.ext&ExtDollarMath == 0 {
 		return false
 	}
-	// A dollar followed by a space or a digit is money, not math.
-	if start+1 >= len(s) || s[start+1] == ' ' || s[start+1] == '\t' || s[start+1] == '\n' || isASCIIDigit(s[start+1]) {
+	// A dollar followed by a space is money, not math.
+	if start+1 >= len(s) || s[start+1] == ' ' || s[start+1] == '\t' || s[start+1] == '\n' {
 		return false
 	}
 	if ip.noDollar >= 0 && start >= ip.noDollar {
 		return false
 	}
+	// A dollar followed by a digit opens math ($1+z$, $4$) as in Pandoc,
+	// but it is money ($5 and $10, $5-$10, $5 and $x$) unless the next
+	// dollar closes it: one that can't ends the span here, and later
+	// dollars of the line still open math. Unclosed, it heals as text.
+	digit := isASCIIDigit(s[start+1])
 	j := start + 1
+	stopped := false
 	defer func() {
 		ip.d.steps += j - start
-		if ip.pos == start {
+		if ip.pos == start && !stopped {
 			ip.noDollar = start
 		}
 	}()
@@ -606,6 +627,10 @@ func (ip *inlineParser) parseDollar() bool {
 			}
 		case '$':
 			if s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\n' || j+1 < len(s) && isASCIIDigit(s[j+1]) {
+				if digit {
+					stopped = true
+					return false
+				}
 				continue
 			}
 			n := ip.newNode(Math, s[start+1:j], start, j+1)
@@ -614,7 +639,7 @@ func (ip *inlineParser) parseDollar() bool {
 			return true
 		}
 	}
-	if ip.openDollar < 0 {
+	if ip.openDollar < 0 && !digit {
 		ip.openDollar = start
 	}
 	return false

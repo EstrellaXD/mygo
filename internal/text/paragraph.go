@@ -17,15 +17,21 @@ const softHyphen = '\u00AD'
 // them with the engine, which breaks at one width. A line that breaks at
 // a soft hyphen ends with a hyphen, for which only Pango leaves room: one
 // that does not fit with it is broken again, narrower by the hyphen.
+// So is a line that does not fit with the padding of its spans' pieces
+// (Span.PaddingX), which engines know nothing of: narrower by it.
 // What follows the indented line, or a line that broke elsewhere then, is
 // broken anew: a paragraph without either is shaped once. hy is nil for a
 // text without soft hyphens.
-func (s *System) breakLines(text []rune, style Style, spans []Span, width, indent float32, rtl, wholeWords bool, hy *hyphens) []shapedLine {
+func (s *System) breakLines(text []rune, style Style, spans []Span, width, indent float32, rtl, wholeWords, breakAll bool, hy *hyphens) []shapedLine {
 	e := s.engine()
 	if width <= 0 {
 		return e.shape(text, style, spans, 0, rtl, wholeWords)
 	}
-	if indent <= 0 && hy == nil {
+	if breakAll && s.breakAll != nil {
+		return s.breakAll(s, text, style, spans, width, indent, rtl, hy)
+	}
+	pads := padded(spans)
+	if indent <= 0 && hy == nil && !pads {
 		return e.shape(text, style, spans, width, rtl, wholeWords)
 	}
 	var out []shapedLine
@@ -54,6 +60,17 @@ func (s *System) breakLines(text []rune, style Style, spans []Span, width, inden
 				// Nothing before fits but a part of a word: the hyphen
 				// overflows, as a word too long for a line does.
 			}
+			if pads {
+				if w, pad := paddedWidth(l, text, spans); w+pad > limit+1e-3 {
+					narrow := e.shape(text[l.start:l.end], style, spansIn(spans, l.start, l.end), max(limit-pad, 1), rtl, wholeWords)
+					if len(narrow) > 0 && narrow[0].end > 0 && narrow[0].end != l.end-l.start {
+						offsetLines(narrow[:1], l.start)
+						out = append(out, narrow[0])
+						break
+					}
+					// Its one word overflows with its padding, as without.
+				}
+			}
 			out = append(out, l)
 		}
 		end := out[len(out)-1].end
@@ -63,6 +80,193 @@ func (s *System) breakLines(text []rune, style Style, spans []Span, width, inden
 		pos = end
 	}
 	return out
+}
+
+// padded reports whether a span pads its pieces of lines (Span.PaddingX,
+// Span.PaddingStart).
+func padded(spans []Span) bool {
+	for _, sp := range spans {
+		if sp.PaddingX > 0 || sp.PaddingStart > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// padEnd returns the padding of span k at the logical end of its pieces
+// of lines, 0 past the spans.
+func padEnd(spans []Span, k int) float32 {
+	if k < 0 || k >= len(spans) {
+		return 0
+	}
+	return max(spans[k].PaddingX, 0)
+}
+
+// padBegin returns the padding of span k at the logical start of its
+// pieces of lines, PaddingStart with PaddingX, 0 past the spans. Where only
+// the width counts, a piece takes padBegin and padEnd whatever its
+// direction.
+func padBegin(spans []Span, k int) float32 {
+	if k < 0 || k >= len(spans) {
+		return 0
+	}
+	return max(spans[k].PaddingX, 0) + max(spans[k].PaddingStart, 0)
+}
+
+// padSide returns the padding of span k at the visual left (left true) or
+// right of a piece of it whose glyphs run right to left when rtl: the
+// start, which has PaddingStart, is the left of a left-to-right piece and
+// the right of a right-to-left one.
+func padSide(spans []Span, k int, left, rtl bool) float32 {
+	if left != rtl {
+		return padBegin(spans, k)
+	}
+	return padEnd(spans, k)
+}
+
+// lineBox tells where a line pads its spans' pieces: spans of the
+// text, runes start up to end of it on the line, and whether the
+// paragraph runs right to left.
+type lineBox struct {
+	spans      []Span
+	start, end int
+	rtl        bool
+}
+
+// edge returns the padding of span k at the visual left (left true) or
+// right of the line's piece of it, whose glyph at that edge runs right to
+// left when rtl, and whether its box closes there. A span padded as one
+// box (Span.Slice) has it only at the box's start and end, on the lines
+// holding them, on the sides the paragraph's direction starts and ends
+// at, as CSS's box-decoration-break: slice pads an inline box; spans
+// carrying their box on (Span.OpenStart, Span.OpenEnd) are one box. Any
+// other span pads both ends of each piece.
+func (b lineBox) edge(k int, left, rtl bool) (float32, bool) {
+	spans := b.spans
+	if k < 0 || k >= len(spans) || !spans[k].Slice {
+		return padSide(spans, k, left, rtl), true
+	}
+	first, end := boxRunes(spans, k)
+	if left != b.rtl { // the box's start
+		if spans[first].OpenStart || spanStart(spans, first) < b.start || spanStart(spans, first) >= b.end {
+			return 0, false
+		}
+		return padBegin(spans, first), true
+	}
+	if spans[end].OpenEnd || spans[end].End-1 < b.start || spans[end].End-1 >= b.end {
+		return 0, false
+	}
+	return padEnd(spans, end), true
+}
+
+// boxRunes returns the first and last of the spans span k is one box
+// with (Span.Slice).
+func boxRunes(spans []Span, k int) (first, last int) {
+	first, last = k, k
+	for first > 0 && joined(spans, first-1, first) {
+		first--
+	}
+	for last+1 < len(spans) && joined(spans, last, last+1) {
+		last++
+	}
+	return first, last
+}
+
+// spanStart returns the first rune of span k.
+func spanStart(spans []Span, k int) int {
+	if k > 0 {
+		return spans[k-1].End
+	}
+	return 0
+}
+
+// pad is the padding edge returns.
+func (b lineBox) pad(k int, left, rtl bool) float32 {
+	pad, _ := b.edge(k, left, rtl)
+	return pad
+}
+
+// joined reports whether spans k and j, side by side, are one box
+// (Span.OpenEnd, Span.OpenStart), with no padding between them.
+func joined(spans []Span, k, j int) bool {
+	k, j = min(k, j), max(k, j)
+	return k >= 0 && j == k+1 && j < len(spans) && spans[k].Slice && spans[j].Slice && spans[k].OpenEnd && spans[j].OpenStart
+}
+
+// BoxEdge returns the padding the layout left beside glyph i of line, at
+// the visual left (left true) or right of the line's piece of one of
+// spans, the spans of the line's text, and whether the span's box closes
+// there: a span padded as one box (Span.Slice) goes on, open, where a
+// line breaks inside it and into the spans it carries it into.
+func (line *Line) BoxEdge(spans []Span, i int, left bool) (pad float32, closed bool) {
+	g := line.Glyphs[i]
+	return lineBox{spans, line.Start, line.End, line.RTL}.edge(spanIndex(spans, g.Cluster), left, g.RTL)
+}
+
+// paddedWidth returns the width of the glyphs of a shaped line of a
+// paragraph text, the whitespace ending it left out, and the padding of
+// its spans' pieces.
+func paddedWidth(l shapedLine, text []rune, spans []Span) (w, pad float32) {
+	return linePaddedWidth(l, text, spans, false)
+}
+
+// linePaddedWidth is paddedWidth, counting the whitespace ending the line
+// too when keepSpaces, as Params.KeepSpaces keeps it.
+func linePaddedWidth(l shapedLine, text []rune, spans []Span, keepSpaces bool) (w, pad float32) {
+	trim := l.end
+	if !keepSpaces {
+		for trim > l.start && hangs(text[trim-1]) {
+			trim--
+		}
+	}
+	// Where only the width counts, the paragraph's direction does not.
+	b, k, rtl := lineBox{spans, l.start, l.end, false}, -1, false
+	for _, r := range l.runs {
+		for _, g := range r.glyphs {
+			if g.Cluster >= trim && g.Cluster < l.end {
+				continue
+			}
+			w += g.Advance
+			if g.Cluster < 0 {
+				continue // the ellipsis, with the glyphs before it
+			}
+			if j := spanIndex(spans, g.Cluster); j != k {
+				if !joined(spans, k, j) {
+					pad += b.pad(k, false, rtl) + b.pad(j, true, g.RTL)
+				}
+				k, rtl = j, g.RTL
+			}
+		}
+	}
+	return w, pad + b.pad(k, false, rtl)
+}
+
+// padLine moves the glyphs of a line, in visual order, apart by the
+// padding of its spans' pieces, at both ends of each, as CSS pads each
+// line's fragment of an inline box with box-decoration-break: clone, and
+// widens the line by it; a span padded as one box (Span.Slice) only at
+// its box's ends, as box-decoration-break: slice. A piece's PaddingStart
+// goes on the side its direction starts at. The line's runes start at
+// rune offset of the spans' text.
+func padLine(line *Line, spans []Span, offset int) {
+	b := lineBox{spans, line.Start - offset, line.End - offset, line.RTL}
+	dx, k, rtl := float32(0), -1, false
+	for i := range line.Glyphs {
+		g := &line.Glyphs[i]
+		// The ellipsis goes with the glyphs before it.
+		if g.Runes > 0 {
+			if j := spanIndex(spans, g.Cluster-offset); j != k {
+				if !joined(spans, k, j) {
+					dx += b.pad(k, false, rtl) + b.pad(j, true, g.RTL)
+				}
+				k, rtl = j, g.RTL
+			}
+		}
+		g.X += dx
+	}
+	dx += b.pad(k, false, rtl)
+	line.Width += dx
+	line.padding = dx
 }
 
 // offsetLines moves lines an engine shaped from rune offset of a
@@ -245,8 +449,49 @@ func (h *hyphens) place(l shapedLine, text []rune, broken, rtl bool) shapedLine 
 			}
 		}
 		l.runs[ri].glyphs = slices.Concat(l.runs[ri].glyphs, h.glyphsAt(c, x, rtl))
+		placed = true
+	}
+	if placed {
+		inVisualOrder(&l, l.end-1)
 	}
 	return l
+}
+
+// inVisualOrder moves the glyphs of cluster c, a hyphen the line shows
+// where the engine left its soft hyphen, among the glyphs of the line to
+// where it shows, keeping them in visual order: in a right-to-left run
+// or line, the hyphen, which ends it, is at its left, and the engine may
+// have given its soft hyphen a run, or a place in one, of its own.
+func inVisualOrder(l *shapedLine, c int) {
+	var hy []Glyph
+	for ri := range l.runs {
+		l.runs[ri].glyphs = slices.DeleteFunc(l.runs[ri].glyphs, func(g Glyph) bool {
+			if g.Cluster == c {
+				hy = append(hy, g)
+				return true
+			}
+			return false
+		})
+	}
+	if len(hy) == 0 {
+		return
+	}
+	x := hy[0].X
+	for _, g := range hy {
+		x = min(x, g.X)
+	}
+	// Before the first glyph right of it.
+	for ri := range l.runs {
+		gs := l.runs[ri].glyphs
+		for j, g := range gs {
+			if g.X > x {
+				l.runs[ri].glyphs = slices.Concat(gs[:j], hy, gs[j:])
+				return
+			}
+		}
+	}
+	last := len(l.runs) - 1
+	l.runs[last].glyphs = append(l.runs[last].glyphs, hy...)
 }
 
 // glyphsAt returns the glyphs of the hyphen of rune i, standing for it,
@@ -270,7 +515,7 @@ func (h *hyphens) glyphsAt(i int, x float32, rtl bool) []Glyph {
 // or is that wide already.
 func justifyLine(line *Line, runes []rune, width float32) (left float32, ok bool) {
 	end := line.End
-	for end > line.Start && unicode.IsSpace(runes[end-1]) {
+	for end > line.Start && hangs(runes[end-1]) {
 		end--
 	}
 	// The extent of each cluster of what stretches, by its first rune,
@@ -281,7 +526,8 @@ func justifyLine(line *Line, runes []rune, width float32) (left float32, ok bool
 	}
 	clusters := make([]cluster, end-line.Start)
 	seen := make([]bool, end-line.Start)
-	var content float32
+	// The padding of spans' pieces takes room as the glyphs do.
+	content := line.padding
 	last := -1
 	left = float32(1e30)
 	for i, g := range line.Glyphs {

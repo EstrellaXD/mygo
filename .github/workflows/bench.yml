@@ -1,7 +1,7 @@
 name: Benchmarks
 
 # Every push to main is measured on macOS, Linux and Windows, and the
-# results go to the benchmarks branch, which the website's /benchmarks page
+# results go to the benchmarks branch, which the website's /measures page
 # reads. Started by hand, the workflow measures the commit of its ref input
 # instead, as to fill in history, with this commit's scripts/bench.ts and
 # internal/idlemem.
@@ -43,24 +43,29 @@ jobs:
         if: inputs.ref
         env:
           REF: ${{ inputs.ref }}
-        # The tools are this commit's: the script, and idlemem.
+        # The tools are this commit's: the script, idlemem, and the version of
+        # Bun that runs the script.
         run: |
           cp scripts/bench.ts "$RUNNER_TEMP/bench.ts"
           cp -R internal/idlemem "$RUNNER_TEMP/idlemem"
+          cp .bun-version "$RUNNER_TEMP/.bun-version"
           git fetch --depth 1 origin "$REF"
           git checkout --detach FETCH_HEAD
           mkdir -p scripts && cp "$RUNNER_TEMP/bench.ts" scripts/bench.ts
           rm -rf internal/idlemem && cp -R "$RUNNER_TEMP/idlemem" internal/idlemem
+          cp "$RUNNER_TEMP/.bun-version" .bun-version
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       # Bun runs the script, which needs no packages.
       - uses: oven-sh/setup-bun@v2
-      - name: Install WebKitGTK and a virtual display
+        with:
+          bun-version-file: .bun-version
+      - name: Install GTK 4, WebKitGTK and a virtual display
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 xvfb xauth dbus-x11 libgl1-mesa-dri libglx-mesa0 libegl-mesa0
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 libwebkitgtk-6.0-4 xvfb xauth dbus-x11 libvulkan1 mesa-vulkan-drivers
       - name: Run the benchmarks
         run: |
           bench=(bun scripts/bench.ts run --e2e --out "$RUNNER_TEMP/bench-$RUNNER_OS.json")
@@ -88,6 +93,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - uses: actions/download-artifact@v8
         with:
           pattern: bench-*

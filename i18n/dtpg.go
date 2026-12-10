@@ -295,6 +295,9 @@ type patternGenerator struct {
 	buckets     [52][]*dtpEntry
 	defaultHour byte
 	dateTime    [4]string // the glue of a date and a time by style
+	// patternHours keeps the lengths of the hours of patterns, as ICU's
+	// getBestPattern does without UDATPG_MATCH_HOUR_FIELD_LENGTH.
+	patternHours bool
 }
 
 func bucketOf(base string) int {
@@ -540,13 +543,16 @@ func (g *patternGenerator) adjustFieldTypes(pattern string, e *dtpEntry, req *sk
 		}
 		adjLen := reqLen
 		switch {
-		case field == fieldMinute || field == fieldSecond:
+		case field == fieldMinute || field == fieldSecond || field == fieldHour && g.patternHours:
 			adjLen = it.n
 		case e.specified && reqChar != 'c' && reqChar != 'e':
 			skelLen := len(e.skel.original[field])
 			patNumeric := row.typ > 0
-			skelNumeric := e.skel.typ[field] > 0
-			if skelLen == reqLen || patNumeric != skelNumeric {
+			// A number asked of a field the pattern writes in words, or
+			// words of a number, keeps the pattern's, as ICU 78 does
+			// (ICU-23114): "QQQ y" stays "Q1 2026" for yQ.
+			reqNumeric := req.typ[field] > 0
+			if skelLen == reqLen || patNumeric != reqNumeric {
 				adjLen = it.n
 			}
 		}

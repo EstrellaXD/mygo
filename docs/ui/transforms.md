@@ -2,156 +2,194 @@
 
 <!-- preview transforms 200 -->
 
-`Translate`, `Scale`, and `Rotate` change an element and everything inside
-it visually, while layout reserves its original space. They work on boxes,
-text, images, controls, and custom drawings. The pointer follows what is
-drawn, including nested transforms and clips:
+A pose (`s.Pose`, or its parts `s.X`, `s.Scale`, `s.Rotate`, …) moves, scales and rotates an element and
+everything inside it where it paints, after layout: the elements around
+it stay where the layout put them, and pointer input follows where the
+element shows, including through nested poses.
 
 ```go
-ui.Column(c).Size(180, 110).Padding(12).Gap(8).
-	Scale(1.1, 0.9).Rotate(12).Translate(40, 0).
-	Children(func() {
-		ui.Text(c, "Transformed controls")
-		ui.TextInput(c, &app.name)
-	})
-```
+var card = s.Of(
+	s.Width(180),
+	s.Height(110),
+	s.Padding(12),
+	s.Gap(8),
+	s.X(40), s.Scale(1.05), s.Rotate(8),
+)
 
-Transforms in a method chain act in call order: this example scales, then
-rotates, then translates. A parent's transform acts after its children's.
-Each scale and rotation uses the center of the element's border box by
-default. `TransformOrigin(0, 0)` uses its top-left; `(1, 1)` its bottom-right.
-Other fractions, including values outside the box, are allowed. Negative
-scales reflect content; a zero scale makes the element invisible and gives
-it no pointer hit region. Transform values must be finite.
-
-For reusable compositions, build a `Transform` and set it with `Transform`:
-
-```go
-pose := ui.Scaling(1.2, 1.2).Then(ui.Rotation(15)).Then(ui.Translation(30, 0))
-ui.Box(c).Transform(pose).TransformOrigin(0, 0)
-```
-
-The zero `Transform` is identity. Setting `Transform` replaces the element's
-previous transform, `TranslatePercent`'s too; the convenience methods
-append to it.
-
-`TranslatePercent(x, y)` moves an element by percents of its own width and
-height, as CSS's `translate(-50%, -50%)`: of its border box as the frame
-lays it out, so that it is in place from its first frame, without waiting
-for its `Bounds`, and follows its size in the frame it changes. It acts
-after the element's other transforms, wherever it is called among them,
-as CSS's `translate` property does, and before its pose; calls add up. A
-callout centered above the point it points at, whatever its size:
-
-```go
-ui.Box(c).Absolute().Left(at.X).Top(at.Y - 8).TranslatePercent(-50, -100).Children(callout)
-```
-
-A transition's `Motion` and a `Pose` move by percents of the element's
-size too (`XPercent`, `YPercent`). Set transforms
-in the view, before the frame is laid out. `Rotate` on an icon keeps its
-existing behavior of rotating the SVG artwork around its center. To rotate
-an icon's whole border box, use `Transform(ui.Rotation(degrees))`.
-
-## Skew and 3D
-
-`Skew(x, y)` slants an element by degrees along each axis, as CSS's
-`skew()`. `RotateX` and `RotateY` turn it in 3D around the horizontal and
-vertical axes through its origin, and `Perspective(distance)` after them
-sees it from that many DIPs in front: the shorter, the deeper; 800 or so
-looks natural. Without `Perspective`, a turned element only looks narrower
-or shorter:
-
-```go
-// A card turning over: its back, turned half a turn more, shows past
-// 90 degrees, and each face hides while it is turned away.
-card := ui.Box(c).Size(160, 100)
-turn := float32(0)
-if app.flipped {
-	turn = 180
-}
-turn = card.AnimateTo("turn", turn, ui.Snappy)
-card.Children(func() {
-	front := ui.Box(c).Background(t.Surface)
-	back := ui.Box(c).Background(t.Accent)
-	front.Absolute().Fill().RotateY(turn).Perspective(800).BackfaceHidden()
-	back.Absolute().Fill().RotateY(turn + 180).Perspective(800).BackfaceHidden()
+ui.Column().Style(card).Children(func() {
+	ui.Text("Transformed controls")
+	ui.TextInput(name)
 })
 ```
 
-`Transform` values compose the same way, with `Skewing`, `RotationX`,
-`RotationY` and `Perspective`. Each element flattens what its 3D transform
-makes of it into its parent's plane, as CSS's default `transform-style:
-flat`: a parent turning in 3D turns its children's drawing with it.
-`BackfaceHidden` hides an element, and takes it from the pointer, while
-its own 3D transform turns its back to the viewer.
+## Pose
 
-The pointer, clips, text input and accessibility follow 3D transforms as
-they follow 2D ones, and the renderers draw them in perspective, smooth
-edges included.
-
-## Coordinates, clips, and overlays
-
-`Bounds()` is the previous frame's transformed bounding rectangle in
-window DIPs. `LayoutBounds()` is its box before transforms. `LocalToWindow`
-and `WindowToLocal` convert points relative to that box; `WindowToLocal`
-reports false when the transform has no inverse. `PointerPosition`,
-`Dragged`, and `HandleInput` report local positions and vectors. Captured
-pointer input stays local even outside the transformed box.
-
-`Draw` and `DrawOver` receive the original layout coordinates, as before:
-the painter applies the transform to everything they draw, including paths,
-text, images, shadows, and effects. Clips retain the coordinate system in
-which they were pushed and compose through nested elements. IME candidate
-windows and accessibility receive the transformed bounding rectangles of
-carets and elements. Popovers stay upright in the overlay and attach to
-the transformed bounds of their anchors, including during layout transitions.
-
-## Animating transforms
-
-Transforms take animated values as well as fixed ones: a spring that keeps
-its velocity, a curve, keyframes, or a value following the pointer (see
-[Motion](motion.md)):
+`s.Pose` takes an `s.Transform`, whose fields each have an attribute of
+their own (`s.X`, `s.RotateY`, `s.Perspective`, …):
 
 ```go
-tile := ui.Box(c).Key("tile").Size(80, 50)
-target := float32(0)
-if app.expanded {
-	target = 120
+type Transform struct {
+	X, Y               float32
+	XPercent, YPercent float32
+	Scale              float32
+	Rotate             float32
+	OriginX, OriginY   s.Fraction
+	ScaleX, ScaleY     float32
+	SkewX, SkewY       float32
+	RotateX, RotateY   float32
+	Z                  float32
+	Perspective        float32
 }
-tile.Translate(tile.AnimateTo("x", target, ui.Snappy), 0)
 ```
 
-[Transitions](transitions.md) scale and rotate elements coming and going,
-and move an element appearing from where another showed (`Match`), with
-transforms too.
+- `X` and `Y` translate the element in DIPs.
+- `XPercent` and `YPercent` translate by a percentage of the element's
+  own laid-out width and height, as CSS's `translate(-50%, -100%)`:
+  ```go
+  ui.Box().Style(
+  	s.Position(s.Absolute),
+  	s.Left(at.X),
+  	s.Top(at.Y-8),
+  	s.TranslatePercent(-50, -100),
+  ).Children(callout)
+  ```
+- `Scale` scales uniformly around the origin (`0` keeps size `1`).
+- `Rotate` rotates clockwise in degrees around the origin.
+- `OriginX` and `OriginY` set the transform origin as fractions of the
+  element's box (`s.Frac(0)` is top-left, `s.Frac(1)` is bottom-right;
+  unset is the center `0.5`).
+- `ScaleX` and `ScaleY` scale one axis, times `Scale` (`0` keeps `1`).
+- `SkewX` and `SkewY` slant the element by degrees, as CSS's `skew`.
+- `RotateX` and `RotateY` turn the element in 3D, in degrees, around its
+  horizontal and vertical axes through the origin; `Z` moves it toward
+  the viewer.
+- `Perspective` is how far the viewer is from the element, in DIPs, as
+  CSS's `perspective()` (800 looks natural for a card turning over);
+  without it, a turn only looks narrower. Each element flattens its 3D
+  pose into its parent's plane, as CSS's flat `transform-style`.
 
-## Rendering
+```go
+var front = s.Of(s.Pose(s.Transform{Scale: 1, Perspective: 800}), s.BackfaceHidden(true),
+	ui.Animate(&ui.Transition{Animation: ui.Smooth}))
+var back = s.Of(s.Pose(s.Transform{RotateY: 180, Perspective: 800}), s.BackfaceHidden(true),
+	ui.Animate(&ui.Transition{Animation: ui.Smooth}))
+```
 
-Metal, Direct3D 11, and OpenGL apply general transforms to their instanced
-geometry on the GPU. Fills, borders, shadows, images, text, and effects keep
-local coordinates; backdrop reads map back into window coordinates. Metal
-preserves wide-gamut colors under transforms.
+`s.BackfaceHidden` hides an element, and takes it from the pointer,
+while its pose turns its back to the viewer: the two faces of a card
+turning over, the back turned 180 degrees more than the front, show one
+at a time.
 
-Nested rounded or transformed clips use retained coverage masks once
-content inside them is scaled, rotated, skewed or in perspective. Content
-that a transform only moves, such as a label translated by a fraction of a
-pixel, needs no mask: its clips are cut as for content that isn't
-transformed. Moving content under a stationary clip reuses that mask
-without CPU pixel work.
-Hard clips sharing their content's coordinates, including transformed text
-inputs, are evaluated directly in the fragment shader and reuse their
-ancestor's mask. Changing a complex clip recomputes its coverage; resizing
-it replaces its texture in place rather than accumulating cached images.
+A later attribute wins, so `s.Pose(s.Transform{})` clears a pose a base
+style set.
 
-The CPU compositor remains the renderer for machines without a GPU and for
-small resting updates. Active transformed motion uses the GPU where one is
-available. Text bitmaps are sampled bilinearly when transformed, and
-transformed text uses grayscale coverage. GPU antialiasing follows the CPU
-renderer in device-pixel coordinates. To zoom a whole window, sharp, use
-the content's zoom (`Context.SetZoom`, see
-[Windows](windows.md#zoom)) rather than a transform.
+## Transforms in order
 
-The gallery's **Motion** page shows nested transformed editable controls,
-an anchored popover, springs retargeted and thrown, keyframe sequences, and
-shared elements.
+A pose always moves, then turns, slants and scales, whatever order its
+attributes are given in. `ui.Transforms` composes a list of
+`s.Transform`s in the order given instead, each acting on what those
+before it made, in 2D or in 3D, around the element's `s.Origin`. Each
+`s.Transform` of the list is a pose of its own: set one field of each to
+read it as a list of steps.
+
+```go
+// Turned 45 degrees, then moved 100 DIPs along the screen's x.
+ui.Box().Style(ui.Transforms([]s.Transform{{Rotate: 45}, {X: 100}}))
+
+// A door swinging on its left edge, seen from 600 DIPs in front of it.
+ui.Box().Style(s.Origin(0, 0.5), ui.Transforms([]s.Transform{{Perspective: 600}, {RotateY: -40}}))
+
+// Turned in 3D, then moved toward the viewer, then seen in perspective.
+ui.Box().Style(ui.Transforms([]s.Transform{{RotateY: 40}, {Z: 50}, {Perspective: 600}}))
+```
+
+The element's pose acts after its list. `ui.Transforms` takes a function,
+signal or memo of the list too, and a `ui.Transition` with `Pose`
+animates a list to another step by step, the shorter one made longer
+with steps that do nothing. An empty list takes away the `ui.Transforms`
+of a base style. `s.BackfaceHidden` hides the element while its list,
+and then its pose, turn its back to the viewer.
+
+## Animating poses
+
+Because a pose is part of the style, states (`s.Hover`, `s.Pressed`,
+`s.Focused`), attributes given functions (`s.X(func() float32 { ... })`) and
+`s.Enter`/`s.Exit` all animate smoothly with a `ui.Transition` (see [Transitions](transitions.md)):
+
+```go
+var tile = s.Of(
+	s.Width(80),
+	s.Height(50),
+	s.Radius(8),
+	s.Background(s.Palette.Surface),
+	s.Hover(s.Y(-2), s.Scale(1.04)),
+	s.Pressed(s.Scale(0.97)),
+	ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true}),
+)
+
+ui.Box().Style(tile).OnClick(open)
+```
+
+With a signal controlling the pose:
+
+```go
+expanded := ui.NewSignal(false)
+
+ui.Box().Style(s.Dynamic(func() s.Attr {
+	st := s.Of(
+		s.Width(80),
+		s.Height(50),
+		s.Background(s.Palette.Accent),
+		ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true}),
+	)
+	if expanded.Get() {
+		st = s.Of(st, s.X(120), s.Rotate(15))
+	}
+	return st
+}))
+```
+
+## Transforms in custom drawing
+
+Inside an `Element.Draw` callback, `Painter.Transform(m, fn)` transforms
+everything `fn` paints — fills, borders, text, paths and images — by a
+projective `ui.Matrix` in DIPs:
+
+```go
+// Matrix maps (x, y) to ((A*x + C*y + X)/w, (B*x + D*y + Y)/w), w = G*x + H*y + 1.
+m := ui.Matrix{A: 1, D: 1, X: 20, Y: 10}.Then(ui.Matrix{A: 1.2, D: 1.2})
+p.Transform(m, func() {
+	p.Fill(ui.Rect{W: 40, H: 40}, s.Palette.Accent, 6)
+})
+```
+
+`ui.Identity` is the identity matrix, and `m.Then(n)` composes `m`
+followed by `n`. Non-zero `G` and `H` apply 3D perspective (used by
+spinners and game cameras).
+
+## Hit-testing and rendering
+
+Pointer hit-testing unposes window coordinates back through each
+element's `Pose` (and its ancestors' poses), so clicks and hovers reach
+controls where they appear. `Element.Bounds()` returns the box the
+element shows in, as its pose and its ancestors' move it, and
+`Element.LayoutBounds()` the box the layout gave it.
+`Element.LocalToWindow(x, y)` maps a point of the element's box, from
+its top left corner, to the window through those poses, and
+`Element.WindowToLocal(x, y)` maps one back, with `ok` false where a
+pose flattens the element to a line:
+
+```go
+x, y := card.LocalToWindow(0, 0) // the card's top left corner, where its pose shows it
+lx, ly, ok := card.WindowToLocal(x, y)
+```
+
+Popovers, menus and
+tooltips anchor to where their anchor shows, and `ScrollIntoView` and
+the focus scroll to where an element shows. A [web
+view](web-view.md) in a posed or scaled panel shows its page laid out at
+its own size and scaled with the panel.
+
+Metal, Direct3D 11, OpenGL, WebGL 2 and the CPU renderer all draw posed
+elements and projective `Painter.Transform` matrices, keeping fills,
+borders, shadows, text, paths, images and effects sharp.
