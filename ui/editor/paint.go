@@ -147,7 +147,7 @@ func (ed *editor) paintRow(p *ui.Painter, box ui.Rect, line int) {
 			l := v.shaped.get(ed.o.placeholder, v.style)
 			row := rowLayout{pieces: []rowPiece{{to: len(ed.o.placeholder), l: l, ascii: isASCII(ed.o.placeholder), width: l.Width}}, to: len(ed.o.placeholder), width: l.Width}
 			cl := &lineLayout{disp: ed.o.placeholder}
-			row.indent = v.alignedIndent(cl, &row)
+			row.indent, _ = v.alignedIndent(cl, &row)
 			var cc runColors
 			muted := ed.theme.LineNumber
 			ed.paintText(p, cl, &row, box.X+ed.textX-ed.scrollX, y, &cc, func(int, style.Color) style.Color { return muted })

@@ -554,9 +554,11 @@ func (v *view) setAlign(a style.Alignment, width float32) {
 // alignedIndent returns where row starts once placed in the room of the
 // view: its indent, and in the middle or at the end the room its text
 // leaves, the spaces it ends with not counted, as a word processor does.
-func (v *view) alignedIndent(l *lineLayout, row *rowLayout) float32 {
+// It returns the width of row that the line's width counts too: without
+// those spaces when the row is placed, which then hang past the room.
+func (v *view) alignedIndent(l *lineLayout, row *rowLayout) (float32, float32) {
 	if v.align != style.Center && v.align != style.End {
-		return row.indent
+		return row.indent, row.width
 	}
 	end := row.to
 	for end > row.from && l.disp[end-1] == ' ' {
@@ -568,12 +570,12 @@ func (v *view) alignedIndent(l *lineLayout, row *rowLayout) float32 {
 	}
 	room := v.alignWidth - row.indent - w
 	if room <= 0 {
-		return row.indent
+		return row.indent, w
 	}
 	if v.align == style.Center {
 		room = float32(math.Round(float64(room / 2)))
 	}
-	return row.indent + room
+	return row.indent + room, w
 }
 
 // justify widens the spaces between the words of row so that its last
@@ -1372,14 +1374,16 @@ func (v *view) layoutRows(l *lineLayout) {
 		// The rows of a wrapped line are shaped as they show, not all
 		// of a long line's at once, but those wrapBreaks shaped to fit.
 		// A row is placed by its width, which only shaping gives
-		// exactly: the rows of an aligned line are shaped at once.
-		v.shapeRow(l, &row, len(breaks) > 0 && v.align == style.Start, fit)
+		// exactly: the rows of an aligned line that fits are shaped at
+		// once, those of a longer one are placed by their summed widths.
+		v.shapeRow(l, &row, len(breaks) > 0 && (v.align == style.Start || !fit), fit)
 		if v.align == style.SpaceBetween && i < len(breaks) {
 			v.justify(l, &row)
 		}
-		row.indent = v.alignedIndent(l, &row)
+		var shown float32
+		row.indent, shown = v.alignedIndent(l, &row)
 		l.rows = append(l.rows, row)
-		l.width = max(l.width, row.indent+row.width)
+		l.width = max(l.width, row.indent+shown)
 		from = to
 	}
 	if v.wrap {

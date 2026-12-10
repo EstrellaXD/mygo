@@ -1022,9 +1022,10 @@ func (ed *editor) doReveal() {
 			}
 		}
 		em := v.charWidth * 2
+		placed := (v.align == style.Center || v.align == style.End) && end <= v.alignWidth
 		if start-em < ed.scrollX {
 			ed.scrollX = max(0, start-em)
-		} else if end+em > ed.scrollX+w {
+		} else if end+em > ed.scrollX+w && !placed {
 			ed.scrollX = end + em - w
 		}
 	}

@@ -553,7 +553,7 @@ func (st *State) OffsetAt(p ui.Point) (int, bool) {
 		return 0, false
 	}
 	row := &l.rows[ri]
-	if cx > row.indent+row.width+v.charWidth/2 || cx < row.indent-v.charWidth/2 {
+	if cx > row.indent+row.width+v.charWidth/2 || (v.align != style.Start && cx < row.indent-v.charWidth/2) {
 		return 0, false
 	}
 	d := v.dispAt(l, row, cx)
