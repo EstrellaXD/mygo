@@ -35,6 +35,7 @@ type options struct {
 	wrap                bool
 	wrapIndent          WrapIndent
 	wrapColumn          int
+	textAlign           style.Alignment
 	lineNumbers         LineNumbers
 	whitespace          Whitespace
 	wrapGuides          []int

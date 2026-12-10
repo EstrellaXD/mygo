@@ -131,6 +131,7 @@ func (v *view) styledView(s LineStyle) *view {
 	child.setTheme(v.theme)
 	child.setWrapIndent(v.wrapIndentMode)
 	child.setWrap(v.wrap, v.wrapWidth)
+	child.setAlign(v.align, v.alignWidth)
 	return child
 }
 

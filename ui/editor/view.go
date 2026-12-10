@@ -50,8 +50,12 @@ type view struct {
 	wrapWidth  float32
 	// wrapIndentMode is where the rows after a wrapped line's first start.
 	wrapIndentMode WrapIndent
-	scale          float32
-	theme          *Theme
+	// align places the rows of lines in alignWidth: at its start, in its
+	// middle or at its end (State.TextAlign).
+	align      style.Alignment
+	alignWidth float32
+	scale      float32
+	theme      *Theme
 	// sys is the text system of the window the editor draws in, which
 	// build sets of the context each frame: a Tester's window shapes
 	// apart from the others' shared system (#1722). A view styled before
@@ -610,6 +614,45 @@ func (v *view) rewrap() {
 	v.wrapAt = 0
 	v.lines.m = nil
 	v.measured.reset()
+}
+
+// setAlign places the rows of lines at the start, in the middle or at the
+// end of width; another alignment is Start.
+func (v *view) setAlign(a style.Alignment, width float32) {
+	if a != style.Center && a != style.End {
+		a, width = style.Start, 0
+	}
+	width = float32(math.Floor(float64(width)))
+	if a == v.align && width == v.alignWidth {
+		return
+	}
+	v.align, v.alignWidth = a, width
+	v.lines.m = nil
+}
+
+// alignedIndent returns where row starts once placed in the room of the
+// view: its indent, and in the middle or at the end the room its text
+// leaves, the spaces it ends with not counted, as a word processor does.
+func (v *view) alignedIndent(l *lineLayout, row *rowLayout) float32 {
+	if v.align != style.Center && v.align != style.End {
+		return row.indent
+	}
+	end := row.to
+	for end > row.from && l.disp[end-1] == ' ' {
+		end--
+	}
+	w := row.width
+	if end < row.to {
+		w -= v.runsWidth(l.disp, l.faces, end, row.to)
+	}
+	room := v.alignWidth - row.indent - w
+	if room <= 0 {
+		return row.indent
+	}
+	if v.align == style.Center {
+		room = float32(math.Round(float64(room / 2)))
+	}
+	return row.indent + room
 }
 
 // setBuffer shows another buffer.
@@ -1492,6 +1535,7 @@ func (v *view) layoutRows(l *lineLayout) {
 		// The rows of a wrapped line are shaped as they show, not all
 		// of a long line's at once, but those wrapBreaks shaped to fit.
 		v.shapeRow(l, &row, len(breaks) > 0, fit)
+		row.indent = v.alignedIndent(l, &row)
 		l.rows = append(l.rows, row)
 		l.width = max(l.width, row.indent+row.width)
 		from = to
