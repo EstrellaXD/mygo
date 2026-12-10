@@ -130,6 +130,7 @@ func (v *view) styledView(s LineStyle) *view {
 	child.setStyle(f, height, v.scale, v.tabSize)
 	child.setTheme(v.theme)
 	child.setWrap(v.wrap, v.wrapWidth)
+	child.setAlign(v.align, v.alignWidth)
 	return child
 }
 

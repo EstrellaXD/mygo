@@ -33,6 +33,7 @@ type options struct {
 	indent              IndentStyle
 	wrap                bool
 	wrapColumn          int
+	textAlign           style.Alignment
 	lineNumbers         LineNumbers
 	whitespace          Whitespace
 	wrapGuides          []int

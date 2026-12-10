@@ -48,6 +48,7 @@ func (ed *editor) layout(w, h, scale float32) {
 	ed.viewH, ed.laidW = h, w
 	wrap := ed.o.wrap != ed.toggledWrap
 	v.setWrap(wrap, ed.textWidth())
+	v.setAlign(ed.o.textAlign, ed.textWidth())
 	if wrap {
 		// Wrapped lines fit: nothing is sideways.
 		ed.scrollX, ed.unclampedX = 0, 0

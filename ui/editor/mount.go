@@ -579,6 +579,7 @@ func (ed *editor) optionsKey() uint64 {
 	h.int(int(o.indent))
 	h.bool(o.wrap)
 	h.int(o.wrapColumn)
+	h.int(int(o.textAlign))
 	h.int(int(o.lineNumbers))
 	h.int(int(o.whitespace))
 	h.int(len(o.wrapGuides))

@@ -179,6 +179,10 @@ st.OnInput = func(ev editor.InputEvent) bool {
 
 - `SoftWrap` wraps lines at the editor's width or `WrapColumn`; CJK wrapping
   respects opening and closing punctuation.
+- `TextAlign` places the rows of lines in that width: `style.Start` (the
+  default), `style.Center` or `style.End`, as a word processor aligns
+  paragraphs. The spaces a row ends with do not count, and a row wider than
+  the room stays at the start.
 - `LineNumbers` (`LineNumbersOn`, `LineNumbersRelative`, `LineNumbersOff`),
   `GutterDigits` (3 when zero), `GutterMarks`, and `OnGutterClick`.
 - `LineBackgrounds` and `TextBackgrounds` fill lines or byte ranges under the
