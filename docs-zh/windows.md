@@ -1021,3 +1021,5 @@ if err := mygo.Theme.SetGTKCSS(flatFrame); err != nil {
 ## 原生访问
 
 `win.NativeHandle()` 返回原生窗口：macOS 上是 `NSWindow*`，Linux 上是 `GtkWindow*`，Windows 上是 `HWND`。它用于 MyGo 未覆盖的 API。在主线程上用 `mygo.RunOnMain` 调用原生 API。
+
+`win.Page().NativeHandle()` 返回显示页面的 web view：macOS 上是 `WKWebView*`，Linux 上是 `WebKitWebView*`，Windows 上是 `ICoreWebView2*`（手机和浏览器中为 0）。它用于 MyGo 未封装的功能，例如 WebView2 的 `CallDevToolsProtocolMethod`。它归 MyGo 所有：不要释放它，也不要在窗口关闭后继续使用。

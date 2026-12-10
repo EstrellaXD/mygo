@@ -1579,3 +1579,9 @@ background, under a compositing window manager or on Wayland.
 `win.NativeHandle()` returns the native window, an `NSWindow*` on macOS, a
 `GtkWindow*` on Linux and an `HWND` on Windows, for APIs MyGo does not
 cover. Call native APIs on the main thread with `mygo.RunOnMain`.
+
+`win.Page().NativeHandle()` returns the web view showing the page, a
+`WKWebView*` on macOS, a `WebKitWebView*` on Linux and an `ICoreWebView2*`
+on Windows (0 on phones and in browsers), for what MyGo does not wrap, as
+WebView2's `CallDevToolsProtocolMethod`. MyGo owns it: don't release it or
+keep it past the window's close.
