@@ -175,6 +175,24 @@ func (e *engine) inert(id nodeID) bool {
 	return false
 }
 
+// inertTree reports whether id is inert as HTML's inert makes it: it, or
+// an element around it, ignores input (IgnoreInput), and it, or an
+// element around it, is hidden from assistive technology (AccessHidden),
+// as a popover an app still draws as it closes. A tooltip, which ignores
+// input alone to let the pointer through, is not.
+func (e *engine) inertTree(id nodeID) bool {
+	ignores, hidden := false, false
+	for ; id != 0; id = e.n(id).parent {
+		if x := e.ext[id]; x != nil {
+			ignores, hidden = ignores || x.ignore, hidden || x.accessHidden
+			if ignores && hidden {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // inertRoot reports whether id is an element in sight that is going, as
 // a page a Router leaves (engine.inertRoots): it takes no input, and
 // assistive technology neither reads it nor names anything by it.
