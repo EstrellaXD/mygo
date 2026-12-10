@@ -94,6 +94,9 @@ var (
 	procRegisterClassExW              = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW               = user32.NewProc("CreateWindowExW")
 	procDestroyWindow                 = user32.NewProc("DestroyWindow")
+	procEnumThreadWindows             = user32.NewProc("EnumThreadWindows")
+	procIsWindow                      = user32.NewProc("IsWindow")
+	procGetClassNameW                 = user32.NewProc("GetClassNameW")
 	procDefWindowProcW                = user32.NewProc("DefWindowProcW")
 	procGetMessageW                   = user32.NewProc("GetMessageW")
 	procPeekMessageW                  = user32.NewProc("PeekMessageW")
@@ -122,6 +125,8 @@ var (
 	procGetForegroundWindow           = user32.NewProc("GetForegroundWindow")
 	procNotifyWinEvent                = user32.NewProc("NotifyWinEvent")
 	procSetFocus                      = user32.NewProc("SetFocus")
+	procGetFocus                      = user32.NewProc("GetFocus")
+	procGetWindowThreadProcessId      = user32.NewProc("GetWindowThreadProcessId")
 	procEnableWindow                  = user32.NewProc("EnableWindow")
 	procGetWindowPlacement            = user32.NewProc("GetWindowPlacement")
 	procSetWindowPlacement            = user32.NewProc("SetWindowPlacement")
@@ -189,6 +194,7 @@ var (
 	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC           = gdi32.NewProc("DeleteDC")
 	procCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
+	procCreateDIBitmap     = gdi32.NewProc("CreateDIBitmap")
 	procSelectObject       = gdi32.NewProc("SelectObject")
 	procCreateFontW        = gdi32.NewProc("CreateFontW")
 	procGetTextFaceW       = gdi32.NewProc("GetTextFaceW")
@@ -278,9 +284,11 @@ const (
 	wmMenuChar          = 0x0120
 	wmEnterMenuLoop     = 0x0211
 	wmExitMenuLoop      = 0x0212
+	wmSizing            = 0x0214
 	wmLButtonUp         = 0x0202
 	wmRButtonUp         = 0x0205
 	wmContextMenu       = 0x007B
+	wmStyleChanging     = 0x007C
 	wmHotkey            = 0x0312
 	wmDisplayChange     = 0x007E
 	wmDpiChanged        = 0x02E0
@@ -309,6 +317,7 @@ const (
 	wsPopup            = 0x80000000
 	wsChild            = 0x40000000
 	wsVisible          = 0x10000000
+	wsMaximize         = 0x01000000
 	wsClipSiblings     = 0x04000000
 	wsClipChildren     = 0x02000000
 	wsCaption          = 0x00C00000
@@ -422,6 +431,7 @@ const (
 	vkPacket     = 0xE7
 
 	cfUnicodeText = 13
+	cfBitmap      = 2
 	cfDIB         = 8
 	cfDIBV5       = 17
 	gmemMoveable  = 0x0002
@@ -436,7 +446,8 @@ const (
 
 	dwmColorNone = 0xFFFFFFFE // DWMWA_COLOR_NONE: no color, not the accent
 
-	dwmwcpRound = 2 // DWM_WINDOW_CORNER_PREFERENCE
+	dwmwcpDefault = 0 // DWM_WINDOW_CORNER_PREFERENCE
+	dwmwcpRound   = 2
 
 	lwaAlpha = 0x2
 	ulwAlpha = 0x2
@@ -549,6 +560,8 @@ type windowPos struct {
 	X, Y, CX, CY      int32
 	Flags             uint32
 }
+
+type styleStruct struct{ Old, New uint32 }
 
 type ncCalcSizeParams struct {
 	Rgrc [3]rect
@@ -691,12 +704,28 @@ func setWindowLong(hwnd uintptr, index int32, v uintptr) {
 }
 
 func postMessage(hwnd uintptr, m uint32, w, l uintptr) {
-	procPostMessageW.Call(hwnd, uintptr(m), w, l)
+	callN(procPostMessageW.Addr(), hwnd, uintptr(m), w, l)
+}
+
+// callN calls the function at addr as a LazyProc's Call does, without the
+// error Call returns, which boxes the thread's last error (an allocation
+// once it is over 255) in calls that each message or frame makes. Nor
+// does it move what the arguments point to onto the heap, as Call does:
+// a local whose address is passed stays in place while the function runs
+// (callN grows no stack, go:nosplit), unless the function calls Go code
+// back, which may; pass such a function memory on the heap. Take addr
+// (LazyProc.Addr) in a statement of its own before converting pointers,
+// as taking it may grow the stack.
+//
+//go:nosplit
+func callN(addr uintptr, args ...uintptr) uintptr {
+	r, _, _ := syscall.SyscallN(addr, args...)
+	return r
 }
 
 func dpiOf(hwnd uintptr) int {
 	if hwnd != 0 && has(procGetDpiForWindow) {
-		if d, _, _ := procGetDpiForWindow.Call(hwnd); d != 0 {
+		if d := callN(procGetDpiForWindow.Addr(), hwnd); d != 0 {
 			return int(d)
 		}
 	}

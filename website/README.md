@@ -19,6 +19,25 @@ bun run --cwd website preview  # dist/client, served by wrangler as in productio
 bun run --cwd website deploy   # build, then wrangler deploy
 ```
 
+The apps of `/showcase` live in
+[egoist/mygo-showcase](https://github.com/egoist/mygo-showcase), so adding
+one needs no new build. The Worker (`showcase.ts`) serves its `showcase.yaml`
+as `/api/showcase.json` and its screenshots under `/api/showcase/images/`,
+from Cloudflare's cache (5 minutes for the list, which browsers revalidate,
+a day for screenshots), and
+keeps the last good copy to serve while GitHub fails. `vite dev` serves them
+through the same code; the page fetches the list once it opens.
+
+`/contributors` draws the repository as a galaxy of its files, with who
+wrote what in each area. Its data is the history that
+`scripts/contributors.ts` writes from git and GitHub, which
+`.github/workflows/contributors.yml` publishes every day on the
+`contributors` branch and the page fetches once it opens, as `/measures`
+fetches the benchmarks. `vite dev` serves the history of the checkout
+instead, at `/api/contributors.json`, which it writes with the same script
+the first time the page asks for it after each commit (a few seconds, most
+of them asking GitHub for the authors' logins).
+
 Pages of the docs are rendered from the markdown when the site is built:
 the order of the sidebar comes from the lists of `docs/README.md`, pages in
 directories keep their path (`plugins/fetch.md` is `/docs/plugins/fetch`),
@@ -63,6 +82,16 @@ page for page, except `architecture.md`, which is not translated, and
 translation falls back to the English page, with its links under `/zh`.
 `../docs-zh/TRANSLATION.txt` is the translators' guide. The Markdown
 downloads include the Chinese pages, `/zh/docs/plugins/fetch.md`.
+
+The blog, at `/blog`, renders the posts of [`blog`](blog): one Markdown
+file per post, `<slug>.md`, whose front matter gives its `title`, the
+`description` under it, its `date`, `category`, `author` (`name`, and a
+GitHub login for the avatar) and, optionally, `cover`, the few characters
+its cover sets large. Posts render as the docs do, so relative links to
+`../../docs/*.md` become pages of the docs, and `<!-- preview … -->` runs a
+demo. `<slug>.zh.md` is a post's Chinese; under `/zh` a post without one is
+shown in English, with a note. `/blog/rss.xml` and `/zh/blog/rss.xml` are
+their feeds.
 
 The 404 page, prerendered as `404.html`, is English at any path that has no
 page: one HTML serves both languages, and a page in Chinese would differ

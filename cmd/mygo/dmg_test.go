@@ -78,15 +78,15 @@ func TestBinaryPlist(t *testing.T) {
 }
 
 func TestPackagingArgs(t *testing.T) {
-	if got := codesignArgs("A.app", "-", "", true); !slices.Equal(got, []string{"--force", "--deep", "--sign", "-", "A.app"}) {
+	if got := codesignArgs("A.app", "-", "", true, true); !slices.Equal(got, []string{"--force", "--deep", "--sign", "-", "A.app"}) {
 		t.Errorf("ad hoc: %q", got)
 	}
-	got := codesignArgs("A.app", "Developer ID Application: X", "e.plist", true)
+	got := codesignArgs("A.app", "Developer ID Application: X", "e.plist", true, true)
 	want := []string{"--force", "--deep", "--sign", "Developer ID Application: X", "--options", "runtime", "--timestamp", "--entitlements", "e.plist", "A.app"}
 	if !slices.Equal(got, want) {
 		t.Errorf("production: %q", got)
 	}
-	if got := codesignArgs("A.app", "Apple Development: X", "", false); slices.Contains(got, "--timestamp") {
+	if got := codesignArgs("A.app", "Apple Development: X", "", false, true); slices.Contains(got, "--timestamp") {
 		t.Errorf("development builds need no timestamp: %q", got)
 	}
 	for _, fs := range []string{"HFS+", "APFS"} {
@@ -216,6 +216,31 @@ func TestBuildDMG(t *testing.T) {
 	checkDMG(t, dmg, icns)
 }
 
+// TestBuildDMGInProject builds the disk image in a folder of the project,
+// not of the temporary directory, as "mygo build" does: macOS writes a
+// .fseventsd folder into a volume mounted in /Users, where repositories
+// are checked out, which the image must not keep (#3070).
+func TestBuildDMGInProject(t *testing.T) {
+	if runtime.GOOS != "darwin" || testing.Short() {
+		t.Skip("needs macOS")
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(wd, ".dmg-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	c, app, icns := dmgTestAppIn(t, dir)
+	dmg, err := buildDMG(c, app, filepath.Dir(app), runtime.GOARCH, buildOptions{sign: "-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkDMG(t, dmg, icns)
+}
+
 // TestBuildDMGOnAPFS builds the disk image on APFS, where HFS+ fails, as
 // on macOS 26.7.1 (#1352).
 func TestBuildDMGOnAPFS(t *testing.T) {
@@ -229,6 +254,46 @@ func TestBuildDMGOnAPFS(t *testing.T) {
 	mnt := checkDMG(t, dmg, icns)
 	if out, err := exec.Command("diskutil", "info", mnt).Output(); err != nil || !strings.Contains(string(out), "APFS") {
 		t.Errorf("the volume is not APFS: %v\n%s", err, out)
+	}
+}
+
+// TestBuildDMGNotarized notarizes the app before copying it into the
+// image, so that the copy users install has the ticket stapled to it, then
+// the image, with an xcrun that accepts what is submitted and staples a
+// ticket where stapling writes it.
+func TestBuildDMGNotarized(t *testing.T) {
+	c, app, _ := dmgTestApp(t)
+	c.MacOS.Notarize = &Notarize{KeychainProfile: "notary"}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	script := `#!/bin/sh
+case "$1 $2" in
+"notarytool submit")
+	echo "submit $(basename "$3") $(unzip -Z1 "$3" 2>/dev/null | grep -c '^DMG Test.app/Contents/Info.plist$')" >> '` + log + `'
+	echo '{"id": "1", "status": "Accepted"}';;
+"stapler staple")
+	echo "staple $(basename "$3")" >> '` + log + `'
+	if [ -d "$3" ]; then echo ticket > "$3/Contents/CodeResources"; fi;;
+*) exit 1;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "xcrun"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	dmg, err := buildDMG(c, app, filepath.Dir(app), runtime.GOARCH, buildOptions{sign: "-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(log)
+	want := "submit DMG Test.zip 1\nstaple DMG Test.app\nsubmit " + filepath.Base(dmg) + " 0\nstaple " + filepath.Base(dmg) + "\n"
+	if string(data) != want {
+		t.Errorf("xcrun ran\n%s\nwant\n%s", data, want)
+	}
+	mnt := attachDMG(t, dmg)
+	if got, err := os.ReadFile(filepath.Join(mnt, "DMG Test.app", "Contents", "CodeResources")); string(got) != "ticket\n" {
+		t.Errorf("the image's app has no ticket stapled: %q %v", got, err)
 	}
 }
 
@@ -248,10 +313,8 @@ func checkDMG(t *testing.T, dmg string, icns []byte) string {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	for _, want := range []string{".DS_Store", ".VolumeIcon.icns", "Applications", "DMG Test.app"} {
-		if !slices.Contains(names, want) {
-			t.Errorf("image lacks %s: %q", want, names)
-		}
+	if want := []string{".DS_Store", ".VolumeIcon.icns", "Applications", "DMG Test.app"}; !slices.Equal(names, want) {
+		t.Errorf("the image holds %q, want %q", names, want)
 	}
 	if target, _ := os.Readlink(filepath.Join(mnt, "Applications")); target != "/Applications" {
 		t.Errorf("Applications links to %q", target)
@@ -324,7 +387,11 @@ func dmgTestApp(t *testing.T) (*Config, string, []byte) {
 	if runtime.GOOS != "darwin" || testing.Short() {
 		t.Skip("needs macOS")
 	}
-	dir := t.TempDir()
+	return dmgTestAppIn(t, t.TempDir())
+}
+
+// dmgTestAppIn writes the app of dmgTestApp into dir.
+func dmgTestAppIn(t *testing.T, dir string) (*Config, string, []byte) {
 	c := &Config{Name: "DMG Test", Version: "1.2.3", root: dir}
 	c.applyDefaults()
 	bin := filepath.Join(dir, "exe")
@@ -360,6 +427,7 @@ func attachDMG(t *testing.T, dmg string) string {
 // TestFrontendOverlay compiles an app with the overlay that embeds its
 // frontendDist, which lives outside the app's package.
 func TestFrontendOverlay(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("compiles a program")
 	}
@@ -457,6 +525,7 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 // TestWindowsResources links the generated resources into Windows
 // executables and finds them in the .rsrc section.
 func TestWindowsResources(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("compiles programs")
 	}

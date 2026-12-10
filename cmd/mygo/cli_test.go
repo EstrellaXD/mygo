@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"debug/pe"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"go/parser"
@@ -76,7 +78,7 @@ func TestConfigDefaults(t *testing.T) {
 }
 
 func TestInfoPlist(t *testing.T) {
-	c := &Config{Name: "A & B", Identifier: "com.example.ab", Version: "1.2.3", MacOS: MacOS{MinimumSystemVersion: "12.0"}, URLSchemes: []string{"ab"}}
+	c := &Config{Name: "A & B", Identifier: "com.example.ab", Version: "1.2.3", MacOS: MacOS{MinimumSystemVersion: "13.0"}, URLSchemes: []string{"ab"}}
 	plist := string(infoPlist(c, "A & B", "icon.icns", ""))
 	for _, want := range []string{
 		"<string>A &amp; B</string>",
@@ -92,6 +94,7 @@ func TestInfoPlist(t *testing.T) {
 }
 
 func TestIcons(t *testing.T) {
+	t.Parallel()
 	src := defaultIcon()
 	if err := validateIcon(src); err != nil {
 		t.Fatal(err)
@@ -163,6 +166,7 @@ func TestWriteUniversal(t *testing.T) {
 }
 
 func TestTemplate(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	data := templateData{Name: `The "Demo" App`, Slug: "demo-app", Module: "demo-app", Identifier: "com.example.demoapp",
 		Runtime: "^0.1.0", CLI: "^0.1.0", Mygo: "mygo", ConfigImport: "mygo-cli"}
@@ -274,6 +278,7 @@ func TestTemplateSkills(t *testing.T) {
 // TestNativeTemplate writes the template of native UI, which has no
 // frontend, and builds its app and runs its test against this checkout.
 func TestNativeTemplate(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	data := templateData{Name: `The "Demo" App`, Slug: "demo-app", Module: "demo-app", Identifier: "com.example.demoapp"}
 	if err := writeTemplate(dir, nativeTemplate, data); err != nil {
@@ -427,6 +432,31 @@ func TestWindowsSignCommand(t *testing.T) {
 	c.Windows.SignCommand = fail
 	if err := signWindows(c, file); err == nil {
 		t.Error("a failing sign command succeeded")
+	}
+}
+
+// TestMacOSSignCommand signs a bundle whose path the shell gets quoted with
+// macos.signCommand, on any system and in place of codesign.
+func TestMacOSSignCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	app := filepath.Join(t.TempDir(), "Jane's App.app")
+	if err := os.MkdirAll(filepath.Join(app, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Ad-hoc signing with a profile fails in codesign, before it signs:
+	// the command signs instead.
+	c := &Config{root: t.TempDir(), MacOS: MacOS{SignCommand: `printf signed > %1/Contents/signature`, ProvisioningProfile: "embedded.provisionprofile"}}
+	if err := signApp(c, app, "-"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(app, "Contents", "signature")); err != nil || string(b) != "signed" {
+		t.Errorf("the sign command wrote %q, %v", b, err)
+	}
+	c.MacOS.SignCommand = "false %1"
+	if err := signApp(c, app, "-"); err == nil || !strings.Contains(err.Error(), "macos.signCommand") {
+		t.Errorf("a failing sign command gave %v", err)
 	}
 }
 
@@ -622,7 +652,7 @@ func TestDesktopEntryStartupWMClass(t *testing.T) {
 
 func TestInfoPlistExtraKeys(t *testing.T) {
 	c := &Config{Name: "Cam", Identifier: "com.example.cam", Version: "1.0.0", MacOS: MacOS{
-		MinimumSystemVersion: "12.0",
+		MinimumSystemVersion: "13.0",
 		InfoPlist: map[string]any{
 			"NSCameraUsageDescription":             "Scan <documents> & more.",
 			"LSUIElement":                          true,
@@ -654,6 +684,7 @@ func TestInfoPlistExtraKeys(t *testing.T) {
 // TestAssetCatalog puts macos.icon's Assets.car into the bundle, named in
 // Info.plist beside the .icns, and compiles a .icon with actool on a Mac.
 func TestAssetCatalog(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Assets.car"), []byte("car"), 0o644); err != nil {
 		t.Fatal(err)
@@ -717,6 +748,7 @@ func TestAssetCatalog(t *testing.T) {
 // TestICNSIcon bundles macos.icon's .icns as it is, in place of the one
 // rendered from icon, and adds no asset catalog.
 func TestICNSIcon(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"icon.png": string(defaultIcon()), "App.icns": "icns drawn per size", "Bad.icns": "png"})
 	c := &Config{Name: "Icns", Identifier: "com.example.icns", Version: "1.0.0", Icon: "icon.png", root: dir, MacOS: MacOS{Icon: "App.icns"}}
@@ -739,5 +771,46 @@ func TestICNSIcon(t *testing.T) {
 	c.MacOS.Icon = ""
 	if icns, err := bundleICNS(c, nil); err != nil || !bytes.HasPrefix(icns, []byte("icns")) || string(icns) == "icns drawn per size" {
 		t.Errorf("without macos.icon, the .icns is not icon's rendering: %v", err)
+	}
+}
+
+// -version takes a release's tag in place of mygo.json's version, its v
+// dropped, and refuses what is not one.
+func TestBuildVersion(t *testing.T) {
+	c := &Config{Name: "App", Version: "0.1.0", Identifier: "com.example.app"}
+	if err := c.setVersion("v1.2.3"); err != nil || c.Version != "1.2.3" {
+		t.Fatalf("setVersion(v1.2.3): %q, %v", c.Version, err)
+	}
+	if err := c.setVersion("1.3.0-beta.1"); err != nil || c.Version != "1.3.0-beta.1" {
+		t.Fatalf("setVersion(1.3.0-beta.1): %q, %v", c.Version, err)
+	}
+	for _, bad := range []string{"", "v", "1.0 2", "1/0", "a\nb"} {
+		if err := c.setVersion(bad); err == nil {
+			t.Errorf("setVersion(%q) took it", bad)
+		}
+	}
+	if got := packageFlags(c); !strings.Contains(got, "packageVersion=1.3.0-beta.1") {
+		t.Errorf("the version is not linked in: %s", got)
+	}
+	// The tag prefix of the updates, in place of v.
+	pub, _, _ := ed25519.GenerateKey(nil)
+	c.Updates = &Updates{PublicKey: base64.StdEncoding.EncodeToString(pub), GitHub: "o/r", TagPrefix: "app-v"}
+	if err := c.setVersion("app-v2.0.0"); err != nil || c.Version != "2.0.0" {
+		t.Errorf("setVersion(app-v2.0.0) with tagPrefix app-v: %q, %v", c.Version, err)
+	}
+}
+
+// -max-size fails a compiled program over it, and none at or under it.
+func TestBuildMaxSize(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "app")
+	os.WriteFile(bin, make([]byte, 3<<20), 0o755)
+	if err := checkSize(bin, 0); err != nil {
+		t.Errorf("no limit: %v", err)
+	}
+	if err := checkSize(bin, 3<<20); err != nil {
+		t.Errorf("at the limit: %v", err)
+	}
+	if err := checkSize(bin, 2<<20); err == nil || !strings.Contains(err.Error(), "3.0 MB") || !strings.Contains(err.Error(), "2.0 MB") {
+		t.Errorf("over the limit: %v", err)
 	}
 }

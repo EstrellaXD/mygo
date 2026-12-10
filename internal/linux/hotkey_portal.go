@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64)
 
 package linux
 
@@ -36,10 +36,20 @@ type portalShortcuts struct {
 	changed func(params ptr)
 }
 
-// portalShortcut is a shortcut and what it does, in the app's words.
+// portalShortcut is a shortcut, the id the desktop keeps it by and what
+// it does, in the app's words.
 type portalShortcut struct {
 	accelerator.Accelerator
-	description string
+	name, description string
+}
+
+// id returns the id the portal knows the shortcut by: the app's name for
+// it, else its accelerator.
+func (s portalShortcut) id() string {
+	if s.name != "" {
+		return s.name
+	}
+	return s.String()
 }
 
 // portalShortcutsOnly makes X11 sessions bind global shortcuts through the
@@ -52,7 +62,7 @@ var wayland struct {
 	setStartupID func(display ptr, id *byte)
 }
 
-func (b *Backend) bindShortcut(id int, a accelerator.Accelerator, description string) error {
+func (b *Backend) bindShortcut(id int, a accelerator.Accelerator, o platform.HotkeyOptions) error {
 	p := &b.portal
 	if !p.available {
 		if portalVersion(shortcutsPortal) == 0 {
@@ -67,7 +77,7 @@ func (b *Backend) bindShortcut(id int, a accelerator.Accelerator, description st
 	if p.shortcuts == nil {
 		p.shortcuts = map[int]portalShortcut{}
 	}
-	p.shortcuts[id] = portalShortcut{a, description}
+	p.shortcuts[id] = portalShortcut{a, o.Name, o.Description}
 	if err := b.syncShortcuts(); err != nil {
 		delete(p.shortcuts, id)
 		return err
@@ -143,7 +153,7 @@ func (b *Backend) syncShortcuts() error {
 // bindShortcuts binds the shortcuts in the new session.
 func (b *Backend) bindShortcuts() error {
 	p := &b.portal
-	args := []ptr{gVariantNewObjectPath(cs(p.session)), p.list(), gVariantNewString(cs(""))} // no parent window
+	args := []ptr{gVariantNewObjectPath(cs(p.session)), p.list(), gVariantNewString(cs(b.portalParent()))}
 	return portalRequest(shortcutsPortal, "BindShortcuts", args, nil, func(code uint32, results ptr) {
 		p.busy = false
 		if code != 0 {
@@ -163,6 +173,38 @@ func (b *Backend) bindShortcuts() error {
 			}
 		}
 	})
+}
+
+// portalParent identifies to a portal the window its dialog shows over: the
+// app's window that has the keyboard, else the first one that shows. GNOME
+// opens the dialog of an app that names none behind the windows in front.
+// X11 windows only (x11:XID, XWayland's too): a Wayland window would have
+// to be exported first (xdg-foreign), which this does not do.
+func (b *Backend) portalParent() string {
+	if b.x11ID == nil {
+		return ""
+	}
+	var parent *window
+	for _, w := range b.windows {
+		if w.closed || w.popover || !gtkWidgetGetVisible(w.win) {
+			continue
+		}
+		if gtkWindowIsActive(w.win) {
+			parent = w
+			break
+		}
+		if parent == nil || w.id < parent.id {
+			parent = w
+		}
+	}
+	if parent == nil {
+		return ""
+	}
+	gs := parent.gdkSurface()
+	if gs == 0 {
+		return ""
+	}
+	return fmt.Sprintf("x11:%x", b.x11ID(gs))
 }
 
 // ids returns the shortcuts' ids in the order they were registered.
@@ -187,7 +229,7 @@ func (p *portalShortcuts) list() ptr {
 		if description == "" {
 			description = s.String()
 		}
-		items[i] = tuple(gVariantNewString(cs(s.String())), vardict(
+		items[i] = tuple(gVariantNewString(cs(s.id())), vardict(
 			vardictEntry("description", gVariantNewString(cs(description))),
 			vardictEntry("preferred_trigger", gVariantNewString(cs(s.XDGTrigger()))),
 		))
@@ -217,7 +259,7 @@ func (b *Backend) reportShortcuts(list ptr, changed bool) {
 		if !ok {
 			continue // unregistered by the app as it heard of another's keys
 		}
-		k, listed := keys[s.String()]
+		k, listed := keys[s.id()]
 		if changed && !listed {
 			continue
 		}
@@ -258,7 +300,7 @@ func (b *Backend) shortcutActivated(params ptr) {
 	token := vardictString(options, "activation_token")
 	gVariantUnref(options)
 	for id, s := range b.portal.shortcuts {
-		if s.String() == name {
+		if s.id() == name {
 			withActivationToken(token, func() { b.h.HotkeyPressed(id) })
 			return
 		}

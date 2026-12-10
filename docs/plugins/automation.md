@@ -47,6 +47,30 @@ A socket left at the path by an app that ended without closing it is
 replaced; one that another app listens on is not, nor a file that is no
 socket. The app removes its socket when it quits.
 
+
+## On phones
+
+The same protocol drives an app in a simulator or on a device, so that a test
+written once runs on all of them. Release builds leave the plugin out, so the
+import needs no tag.
+
+The iOS simulator shares the Mac's files, and takes the variable through `simctl`:
+
+```sh
+SIMCTL_CHILD_MYGO_AUTOMATION=/tmp/app.sock xcrun simctl launch booted com.example.app
+```
+
+An app's files on Android are out of adb's reach: name a socket in the abstract
+namespace, with `@`, and forward a port to it. The debug build takes the
+environment with its launch:
+
+```sh
+adb shell "am start -n com.example.app/dev.mygo.MyGoActivity --es mygo.env 'MYGO_AUTOMATION=@app'"
+adb forward tcp:9000 localabstract:app
+```
+
+A device on a cable takes a port, `MYGO_AUTOMATION=tcp::9000` through `devicectl device process launch --environment-variables`, at the address of its tunnel (`devicectl device info details`), which `mygo-automation open --socket 'tcp:[<address>]:9000'` reaches, as it does `tcp:localhost:9000` through `adb forward`. Anyone on the phone's networks can reach that port, so use it where you trust them. Input events take `"touch": true` to act as a finger's.
+
 ## The protocol
 
 A client connects to the socket and writes requests, one JSON object per
@@ -144,17 +168,17 @@ would round. `keyShortcuts` is the keys that press or focus the element,
 as ARIA's `aria-keyshortcuts`, written as the platform's menus write
 them (`⌘K` on macOS, `Ctrl+K` elsewhere) and separated by spaces.
 
-`key` is the element's `Key`, given with `Element.Key` or, for widgets
-that take theirs before they are made, `Context.Key`: a string, a
-boolean or an integer as itself, another value as Go prints it. Unlike
+`key` is the element's key, given with `Element.Key`, or the key of the
+row of a `For`, a `List`, a `Table`, a `Tree` or a `GridView` whose first
+element it is: a string, a boolean or an integer as itself, another
+value as Go prints it. Unlike
 an ID, which a frame may change as the view changes, it is the app's
 own name for the element, made to last; give the elements tests look
 for keys of their own:
 
 ```go
-c.Key("name")
-ui.TextInput(c, &name).Label("Name")
-ui.Button(c, "Add").Key("add")
+ui.TextInput(name).Label("Name").Key("name")
+ui.Button("Add").Key("add")
 ```
 
 Only the elements assistive technology reads are in the tree: a row or
@@ -168,8 +192,8 @@ a column that lays others out has no node, keyed or not. Roles are
 `alertDialog`, `menu`, `menuBar`, `menuItem`, `menuItemCheckBox`,
 `menuItemRadio`, `heading`, `region`, `log`, `timer`, `alert`,
 `separator`, `rowHeader`, `search`, `article`, `navigation`, `grid`,
-`treeGrid`, `deletion`, `insertion`, `tabPanel`, `main`, `banner`, `contentInfo` and
-`complementary`. States are `focusable`, `disabled`,
+`treeGrid`, `deletion`, `insertion`, `tabPanel`, `main`, `banner`, `contentInfo`,
+`complementary` and `form`. States are `focusable`, `disabled`,
 `checked`, `mixed`, `selected`, `expanded`, `multiline`, `password`,
 `readOnly`, `selectable`, `offscreen`, `multiselectable`, `segment`,
 `search`, `invalid`, `sortAscending`, `sortDescending`, `expandable`,
@@ -272,9 +296,9 @@ does: an expression's value, with promises awaited, or what statements
 
 Answers once the window settled, so that clients wait for the UI rather
 than sleep: for native UI, once the content asks for no frame it has not
-drawn, as `Tester.FramePending` tells; for a page, once it has loaded and
-answered a script. It waits for nothing that `Context.After` or
-`Painter.After` asked for later, as a tester's frames don't. Content that
+drawn, as `Tester.FrameRequested` tells; for a page, once it has loaded and
+answered a script. It waits for nothing that `Context.After` asked for
+later, as a tester's frames don't. Content that
 never settles, as an indicator that keeps moving, never answers: give
 `timeout`, in milliseconds, to have it fail with `timeout` instead.
 

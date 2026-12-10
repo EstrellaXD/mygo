@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package darwin
 
@@ -6,6 +6,8 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/ebitengine/purego"
@@ -36,6 +38,9 @@ import (
 const nsViewMinYMargin = 8
 
 func (s *surface) NewWebView(o *platform.WindowOptions, h platform.WindowHandler) (platform.WebView, error) {
+	if !webViewBuilt {
+		return nil, errBuiltWithoutWebView
+	}
 	host := s.w
 	b := host.b
 	v := &window{b: b, h: h, opts: o, win: host.win, host: host, downloads: map[id][2]string{}}
@@ -133,6 +138,12 @@ func (s *surface) PlaceWebViews(views []platform.WebViewPlacement) {
 			msgSetSize(v.pane, sel("setBoundsSize:"), NSSize{pw, ph})
 			msgSetRect(v.web, sel("setFrame:"), NSRect{Size: NSSize{pw, ph}})
 			v.roundPane(p.Radii, pw, ph)
+			// The placement's opacity fades the page itself, over what is
+			// behind the window too, as a flyout over a parent left live.
+			// The layer's own opacity is a 32-bit float, which a double's
+			// low half reads as none at all: the view's alpha takes a
+			// CGFloat, and fades what is inside it, the page with it.
+			msgSetFloat(v.clip, sel("setAlphaValue:"), p.Opacity)
 			if sendBool(v.clip, "isHidden") {
 				send(v.clip, "setHidden:", 0)
 			}
@@ -490,10 +501,17 @@ func webViewMethods() []objc.MethodDef {
 		sendSuper(self, "MyGoWebView", cmd, uintptr(ev))
 	}
 	return []objc.MethodDef{
-		// The first click in a window that is not key is the page's, as it
-		// is native UI's (MyGoSurfaceView): WKWebView answers no, which
-		// spends the click on making the window key.
-		method("acceptsFirstMouse:", func(self id, _ objc.SEL, ev id) bool { return true }),
+		// An embedded page follows its host window's activation policy.
+		method("acceptsFirstMouse:", func(self id, _ objc.SEL, ev id) bool {
+			w := theBackend.byWebView[self]
+			if w == nil {
+				return true
+			}
+			if w.host != nil {
+				w = w.host
+			}
+			return !w.opts.ConsumeActivationClick
+		}),
 		method("scrollWheel:", func(self id, cmd objc.SEL, ev id) {
 			w := theBackend.byWebView[self]
 			if w == nil || w.host == nil || w.host.surface == nil || w.opts == nil || !w.opts.ScrollToContainer {
@@ -600,4 +618,43 @@ func registerClipViewClass() {
 		// content showing it, not beside the content.
 		method("accessibilityChildren", func(self id, _ objc.SEL) id { return nsArray() }),
 	})
+}
+
+// BridgeFetch reports whether the bridge posts its messages with fetch,
+// through the handler of MyGo's schemes, rather than to the script message
+// handler. WebKit before 622 (Safari 26, which older macOS gets with
+// Safari's updates) turns the body of every script message into an
+// Objective-C object with JavaScriptCore on the main thread, which
+// registers that thread with the garbage collector of a VM in the app's
+// process. The collector scans the stacks of the threads it knows from
+// threads of its own, and when it catches the main thread running Go code,
+// on a goroutine's stack outside the thread's, it reads a stack of a
+// negative size and the app dies (#3131).
+func (b *Backend) BridgeFetch() bool { return webViewBuilt && webKitConvertsWithJSC() }
+
+var webKitConvertsWithJSC = sync.OnceValue(func() bool {
+	if !webViewBuilt {
+		return false
+	}
+	var v string
+	withPool(func() {
+		// Its bundle read from its path, which loads none of its code:
+		// native UI's windows ask too, and an app whose windows all show it
+		// never opens WebKit (openWebKit).
+		bundle := send(class("NSBundle"), "bundleWithPath:", uintptr(nsString("/System/Library/Frameworks/WebKit.framework")))
+		v = goString(send(send(bundle, "infoDictionary"), "objectForKey:", uintptr(nsString("CFBundleVersion"))))
+	})
+	return webKitBranch(v) < 622
+})
+
+// webKitBranch returns the branch of a WebKit bundle version, as 621 of
+// 20621.3.11, whose leading digits tell the system it was built for; 0 for
+// a version it does not read.
+func webKitBranch(version string) int {
+	major, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(major)
+	if err != nil {
+		return 0
+	}
+	return n % 1000
 }

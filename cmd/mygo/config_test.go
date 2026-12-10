@@ -133,16 +133,23 @@ func TestConfigTypes(t *testing.T) {
 	src = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n")) // a Windows checkout
 	property := regexp.MustCompile(`(?m)^  (\w+)\??:`)
 	for name, typ := range map[string]reflect.Type{
-		"Config":          reflect.TypeFor[Config](),
-		"FileAssociation": reflect.TypeFor[FileAssociation](),
-		"I18nConfig":      reflect.TypeFor[I18n](),
-		"UpdatesConfig":   reflect.TypeFor[Updates](),
-		"S3Config":        reflect.TypeFor[S3](),
-		"MacOSConfig":     reflect.TypeFor[MacOS](),
-		"NotarizeConfig":  reflect.TypeFor[Notarize](),
-		"WindowsConfig":   reflect.TypeFor[Windows](),
-		"LinuxConfig":     reflect.TypeFor[Linux](),
-		"LinuxDepends":    reflect.TypeFor[linuxDepends](),
+		"Config":                 reflect.TypeFor[Config](),
+		"FileAssociation":        reflect.TypeFor[FileAssociation](),
+		"I18nConfig":             reflect.TypeFor[I18n](),
+		"UpdatesConfig":          reflect.TypeFor[Updates](),
+		"S3Config":               reflect.TypeFor[S3](),
+		"MacOSConfig":            reflect.TypeFor[MacOS](),
+		"NotarizeConfig":         reflect.TypeFor[Notarize](),
+		"MacOSExtension":         reflect.TypeFor[MacOSExtension](),
+		"WindowsConfig":          reflect.TypeFor[Windows](),
+		"WindowsPackageIdentity": reflect.TypeFor[WindowsPackageIdentity](),
+		"LinuxConfig":            reflect.TypeFor[Linux](),
+		"LinuxDepends":           reflect.TypeFor[linuxDepends](),
+		"IOSConfig":              reflect.TypeFor[IOS](),
+		"AndroidConfig":          reflect.TypeFor[Android](),
+		"IOSLaunchScreen":        reflect.TypeFor[IOSLaunchScreen](),
+		"IOSExtension":           reflect.TypeFor[IOSExtension](),
+		"AndroidAdaptiveIcon":    reflect.TypeFor[AndroidAdaptiveIcon](),
 	} {
 		m := regexp.MustCompile(`(?s)export interface ` + name + ` \{\n(.*?)\n\}`).FindSubmatch(src)
 		if m == nil {
@@ -276,6 +283,89 @@ func TestWindowsInstallDirName(t *testing.T) {
 		config, _ := json.Marshal(map[string]any{"name": "智链", "windows": map[string]string{"installDirName": name}})
 		if _, err := load(string(config)); err == nil || !strings.Contains(err.Error(), "windows.installDirName") {
 			t.Errorf("installDirName %q loads: %v", name, err)
+		}
+	}
+}
+
+// A configuration that cannot be looked at is not one that is not there:
+// carrying on built an app the project did not configure, with no word
+// about it.
+func TestReadConfigSaysWhenItCannotLook(t *testing.T) {
+	root := t.TempDir()
+	loop := filepath.Join(root, tsConfig)
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Skipf("a self symlink cannot be made here: %v", err)
+	}
+	data, file, err := readConfig(root)
+	if err == nil {
+		t.Fatalf("a configuration that cannot be looked at read as none: %q %q", data, file)
+	}
+	if !strings.Contains(err.Error(), "configuration") {
+		t.Errorf("the error is %v, want the looking named", err)
+	}
+	// loadConfig's error names the file it could not look at.
+	if _, err := loadConfig(root); err == nil || !strings.HasPrefix(err.Error(), tsConfig+":") {
+		t.Errorf("loadConfig = %v, want it to name %s", err, tsConfig)
+	}
+
+	// Without either file it is still nothing, and no error.
+	data, file, err = readConfig(t.TempDir())
+	if data != nil || file != "" || err != nil {
+		t.Errorf("readConfig of an empty project = %q %q %v", data, file, err)
+	}
+}
+
+// macos.formats chooses the disk image, the default, and the installer
+// package, which productbuild makes installing the app in /Applications,
+// signed with macos.installerIdentity when there is one.
+func TestMacOSFormats(t *testing.T) {
+	var m MacOS
+	if !m.builds("dmg") || m.builds("pkg") {
+		t.Error("by default a disk image alone")
+	}
+	m.Formats = []string{"pkg"}
+	if m.builds("dmg") || !m.builds("pkg") {
+		t.Error(`["pkg"]: the installer package alone`)
+	}
+	c := &Config{Name: "My App", Version: "1.2.0"}
+	if got := pkgFileName(c, "arm64"); got != "my-app-1.2.0-arm64.pkg" {
+		t.Errorf("pkg name %q", got)
+	}
+	if got := strings.Join(productbuildArgs("A.app", "", "a.pkg"), " "); got != "--component A.app /Applications a.pkg" {
+		t.Errorf("unsigned: %s", got)
+	}
+	if got := strings.Join(productbuildArgs("A.app", "Developer ID Installer: J (T)", "a.pkg"), " "); got != "--component A.app /Applications --sign Developer ID Installer: J (T) --timestamp a.pkg" {
+		t.Errorf("signed: %s", got)
+	}
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"macos": {"formats": ["zip"]}}`))
+	if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), "macos.formats") {
+		t.Errorf("a zip: %v", err)
+	}
+}
+
+// Go's programs run on macOS 13 and later, which is macos.minimumSystemVersion's
+// default and its least: an older one would promise a system the app can't
+// launch on.
+func TestMacOSMinimum(t *testing.T) {
+	dir := t.TempDir()
+	for cfg, want := range map[string]string{
+		`{}`: "13.0",
+		`{"macos": {"minimumSystemVersion": "13"}}`:    "13",
+		`{"macos": {"minimumSystemVersion": "14.2"}}`:  "14.2",
+		`{"macos": {"minimumSystemVersion": "12.0"}}`:  "",
+		`{"macos": {"minimumSystemVersion": "10.15"}}`: "",
+	} {
+		writeBytes(t, filepath.Join(dir, jsonConfig), []byte(cfg))
+		c, err := loadConfig(dir)
+		if want == "" {
+			if err == nil || !strings.Contains(err.Error(), "macos.minimumSystemVersion") {
+				t.Errorf("%s: %v", cfg, err)
+			}
+			continue
+		}
+		if err != nil || c.MacOS.MinimumSystemVersion != want {
+			t.Errorf("%s: %v, %v", cfg, c, err)
 		}
 	}
 }

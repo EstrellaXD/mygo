@@ -41,7 +41,7 @@ export type ConfigFn = (env: ConfigEnv) => Config | Promise<Config>;
 /** What a configuration function gets. */
 export interface ConfigEnv {
   /** The mygo command running. */
-  command: "dev" | "build" | "generate" | "init";
+  command: "dev" | "build" | "generate" | "init" | "publish";
 }
 
 /** The configuration of a MyGo project. Every field is optional. */
@@ -140,6 +140,10 @@ export interface Config {
   windows?: WindowsConfig;
   /** Linux packaging. */
   linux?: LinuxConfig;
+  /** The iOS app (`mygo build -platform ios`, `ios/simulator`). */
+  ios?: IOSConfig;
+  /** The Android app (`mygo build -platform android`). */
+  android?: AndroidConfig;
 }
 
 /**
@@ -220,10 +224,17 @@ export interface MacOSConfig {
    * icon drawn per size.
    */
   icon?: string;
-  /** The oldest macOS the app runs on (default: `12.0`). */
+  /** The oldest macOS the app runs on, 13.0 or later (default: `13.0`). */
   minimumSystemVersion?: string;
   /** The identity that signs the app and its disk image, e.g. `Developer ID Application: Jane Doe (TEAMID)` (default: `-`, ad hoc). */
   signingIdentity?: string;
+  /**
+   * Instead of codesign, a command that signs the app bundle, with `%1` for
+   * its path, on any system, e.g. `scripts/sign-macos.sh %1` running
+   * rcodesign on Linux. `mygo build` runs it before the disk image and the
+   * update files take the bundle; a failing command fails the build.
+   */
+  signCommand?: string;
   /** A property list of entitlements to sign the app with. */
   entitlements?: string;
   /**
@@ -243,8 +254,33 @@ export interface MacOSConfig {
   infoPlist?: Record<string, unknown>;
   /** The volume name of the disk image (default: the name). */
   dmgTitle?: string;
-  /** Notarizes production disk images. */
+  /**
+   * What `mygo build` packages the app in besides its bundle: `dmg`, a disk
+   * image to drag it from, and `pkg`, an installer package that installs it
+   * in /Applications, which the Mac App Store takes and device management
+   * services install (default: `["dmg"]`).
+   */
+  formats?: ("dmg" | "pkg")[];
+  /**
+   * Signs the installer package: `Developer ID Installer: …` outside the Mac
+   * App Store, `3rd Party Mac Developer Installer: …` for it (default:
+   * unsigned).
+   */
+  installerIdentity?: string;
+  /** Notarizes the app and the disk image of production builds. */
   notarize?: NotarizeConfig;
+  /**
+   * App extensions built apart, as a share extension built with Xcode, which
+   * the app carries in `Contents/PlugIns`, each signed with the app's identity
+   * before the app, keeping its entitlements. `mygo dev` leaves them out.
+   */
+  extensions?: MacOSExtension[];
+}
+
+/** A prebuilt app extension of the macOS app. */
+export interface MacOSExtension {
+  /** The `.appex`, signed with its own entitlements, which hold the App Sandbox, and whose identifier starts with the app's and a dot, as `com.example.app.share`. */
+  path: string;
 }
 
 /** Credentials of `xcrun notarytool store-credentials <profile>`. */
@@ -279,14 +315,161 @@ export interface WindowsConfig {
   timestampUrl?: string;
   /**
    * An NSIS script that the installer includes, e.g. `build/installer.nsh`:
-   * the macros it defines among `customInit`, `customInstall` and
-   * `customUnInstall` run when the installer starts, at the end of the
-   * install, and in the uninstall before the app's folder is removed.
+   * the macros it defines among `customInit`, `customInstall`,
+   * `customUnInstallBefore` and `customUnInstall` run when the installer
+   * starts, at the end of the install, in the uninstall right after closing
+   * the app (before deleting shortcuts and registry keys), and in the
+   * uninstall before the app's folder is removed; `customUnPage` (left with
+   * `customUnPageLeave`) adds an uninstaller page before the confirm page,
+   * and `customUnConfirmShow` and `customUnConfirmLeave` run as the confirm
+   * page shows and is left.
    */
   installerInclude?: string;
+  /**
+   * The identity of an external-location MSIX (sparse) package that the app
+   * registers apart, declared in an `<msix>` element of the executable's
+   * manifest, so that Windows gives the executable the package's identity.
+   */
+  packageIdentity?: WindowsPackageIdentity;
+}
+
+/** An external-location MSIX package, as its `AppxManifest.xml` names it. */
+export interface WindowsPackageIdentity {
+  /** The package's name, its `Identity` element's `Name`. */
+  name: string;
+  /** The package's publisher, its `Identity` element's `Publisher`, e.g. `CN=Example`. */
+  publisher: string;
+  /** The `Id` of the package's `Application` element for the executable. */
+  applicationId: string;
 }
 
 /** Linux packaging. */
+/** The iOS app. */
+export interface IOSConfig {
+  /** The iOS app's bundle identifier, in place of `identifier`, for an app whose bundle identifier was settled before: iOS builds and their development app use it (default: `identifier`). */
+  identifier?: string;
+  /** The oldest iOS the app runs on (default: `17.0`). */
+  minimumSystemVersion?: string;
+  /** The ID of the Apple developer team that signs the app for devices. */
+  team?: string;
+  /** The provisioning profile to sign with: its name, UUID or the path of a `.mobileprovision` (default: the installed one that best fits). */
+  provisioningProfile?: string;
+  /** What the build is for (default: `app-store`, TestFlight too); `unsigned`, an `.ipa` with no signature or profile, signed later. */
+  distribution?: "app-store" | "ad-hoc" | "development" | "enterprise" | "unsigned";
+  /** `CFBundleVersion`, which must grow with every upload of a version (default: the version). */
+  /** Lets WindowOptions.OwnScene open windows of the system's own on iPad. */
+  multipleWindows?: boolean;
+  buildNumber?: string;
+  /** The orientations the app turns to on iPhones (default: both); iPads take every one. */
+  orientations?: ("portrait" | "landscape")[];
+  /** Extra keys of Info.plist, which replace MyGo's own, as usage descriptions. */
+  infoPlist?: Record<string, unknown>;
+  /**
+   * The hosts of the app's universal links, which reach `App.OnOpenURL`:
+   * `example.com` signs the app with `applinks:example.com`, and a value with
+   * its own service, as `webcredentials:example.com`, stays as it is. The
+   * provisioning profile needs the capability Associated Domains.
+   */
+  associatedDomains?: string[];
+  /** What the system shows while the app starts (default: the system background). */
+  launchScreen?: IOSLaunchScreen;
+  /** The app's `UIBackgroundModes`, as `audio`, `fetch` or `remote-notification`, with those its plugins ask for. */
+  backgroundModes?: string[];
+  /**
+   * App extensions built apart, as a Network Extension's packet tunnel built
+   * with Xcode, which the app carries in `PlugIns/`, each signed with its own
+   * provisioning profile before the app.
+   */
+  extensions?: IOSExtension[];
+}
+
+/** A prebuilt app extension of the iOS app. */
+export interface IOSExtension {
+  /** The `.appex`, whose identifier starts with the app's and a dot, as `com.example.app.tunnel`. */
+  path: string;
+  /** The profile to sign it with for `distribution`: its name, UUID or the path of a `.mobileprovision` (default: the installed profile that best fits its identifier and the distribution, with the app's certificate). */
+  provisioningProfile?: string;
+}
+
+/** The launch screen of the iOS app: at least one of its fields. */
+export interface IOSLaunchScreen {
+  /** Its color, as `#102030`. */
+  background?: string;
+  /** A PNG shown centered, at the size of a 3x screen: a logo of 600×600 pixels takes 200×200 points. */
+  image?: string;
+}
+
+/** The Android app. */
+export interface AndroidConfig {
+  /** The Android app's package, in place of `identifier`, for an app whose package was settled before: Android builds, their development app and Google Play's uploads use it (default: `identifier`). */
+  identifier?: string;
+  /** The oldest Android API level the app runs on (default: `26`, Android 8.0). */
+  minSdk?: number;
+  /** The integer version Google Play orders uploads by (default: from the version, major×10000 + minor×100 + patch). */
+  versionCode?: number;
+  /** Permissions the manifest declares besides INTERNET, as `android.permission.CAMERA` or `CAMERA`. */
+  permissions?: string[];
+  /** The keystore of the upload key that signs release builds; its passwords come from `MYGO_ANDROID_KEYSTORE_PASSWORD` and `MYGO_ANDROID_KEY_PASSWORD`. Without one, builds are signed with the debug key. */
+  keystore?: string;
+  /** The alias of the upload key in the keystore. */
+  keyAlias?: string;
+  /**
+   * The hosts of the app's https deep links, verified by Android, which reach
+   * `App.OnOpenURL`: each serves `/.well-known/assetlinks.json` naming the
+   * app. `*.example.com` takes its subdomains; `example.com/s` only that
+   * path, leaving the host's other pages to the browser.
+   */
+  appLinks?: string[];
+  /** The launcher icon of Android 8.0 and later, which the launcher masks and moves. Without it, launchers show `icon` as it is. */
+  adaptiveIcon?: AndroidAdaptiveIcon;
+  /** The color of the screen the system shows while the app starts, as `#102030` (default: the theme's). */
+  splash?: string;
+  /** The color of that screen while the system is in dark mode (default: `splash`). */
+  splashDark?: string;
+  /**
+   * Shows the splash of Android 12 and later without the app's icon, its
+   * color alone, for an app whose first screen shows its own logo
+   * (default: `false`).
+   */
+  hideSplashIcon?: boolean;
+  /**
+   * Has the installer extract the app's native libraries to `nativeLibraryDir`,
+   * the one place an app may exec its own files from: for an executable that
+   * ships as `lib<name>.so` in a native module's `jniLibs` (default: `false`,
+   * they stay in the APK).
+   */
+  extractNativeLibs?: boolean;
+  /**
+   * The ABIs the app is built for, as `arm64`, `arm` or `amd64` (or
+   * `arm64-v8a`, `armeabi-v7a`, `x86_64`): for an app whose native modules
+   * ship prebuilt libraries for some only. The APK then carries no library of
+   * another ABI (default: all three).
+   */
+  abis?: string[];
+  /**
+   * Signs the APK with the JAR signature (v1) as well, which the build leaves
+   * out from `minSdk` 24 but some phones' installers still ask for
+   * (default: `false`).
+   */
+  v1Signing?: boolean;
+  /**
+   * The fully qualified name of the launcher's entry, for an app moving to
+   * MyGo from one whose launcher activity had another, as
+   * `com.example.app.MainActivity`: launchers keep home-screen icons and
+   * pinned shortcuts by it. The entry is then an activity-alias of MyGo's
+   * activity under this name, the only one the launcher shows.
+   */
+  launcherAlias?: string;
+}
+
+/** An icon of two layers. */
+export interface AndroidAdaptiveIcon {
+  /** A square PNG, ideally 432×432 or more, with transparency around what it shows: launchers crop to the middle 72/108 of it. */
+  foreground: string;
+  /** The color under it, as `#102030`. */
+  background: string;
+}
+
 export interface LinuxConfig {
   /** `Name <email>`, the maintainer of the Debian and RPM packages and of the PKGBUILD (default: `author` in package.json, else the app's name). */
   maintainer?: string;

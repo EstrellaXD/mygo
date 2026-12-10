@@ -48,6 +48,10 @@ type fileWatchScan struct {
 	// to list every directory, after the system lost changes.
 	lists, stats, writes map[string]bool
 	all                  bool
+	// lost says a target stopped watching since the last update, so
+	// listings stat every entry rather than take what reading the
+	// directory says of the files they know.
+	lost bool
 	// races are entries that changed while the scan looked at them, which
 	// are reported as written.
 	races map[string]bool
@@ -293,6 +297,9 @@ func (s *fileWatchScan) mark(n platform.FileWatchNotice) error {
 	if !ok {
 		return nil
 	}
+	if n.Kind == platform.FileWatchLost {
+		s.lost = true
+	}
 	if p == ".." {
 		name := filepath.Base(s.w.root)
 		if n.Kind == platform.FileWatchLost {
@@ -415,6 +422,10 @@ func (s *fileWatchScan) update() ([]FileEvent, error) {
 		clear(s.stats)
 		return s.events(), nil
 	}
+	// After polling, an overflow or a lost target, every entry is stat'ed
+	// again, even where a listing says it is unchanged.
+	reuseFileInfo := !s.all && !s.lost && (s.subtree || s.noFiles)
+	s.lost = false
 	if s.all {
 		s.all = false
 		for p, e := range s.entries {
@@ -445,12 +456,15 @@ func (s *fileWatchScan) update() ([]FileEvent, error) {
 			continue // listed, removed or replaced with its parent
 		}
 		delete(s.lists, p)
-		if err := s.list(nil, p); err != nil {
+		if err := s.list(nil, p, reuseFileInfo); err != nil {
 			return nil, err
 		}
 	}
 	clear(s.lists)
 	clear(s.stats)
+	if len(s.entries) > s.w.opts.MaxEntries {
+		return nil, ErrWatchLimit
+	}
 	return s.events(), nil
 }
 
@@ -532,14 +546,17 @@ func (s *fileWatchScan) stat(p string) error {
 	info, err := s.root.Lstat(filepath.FromSlash(p))
 	if err == nil && old.id == fileWatchEntryOf(info).id {
 		s.set(p, info)
-		return s.enroll(p, info)
+		err := s.enroll(p, info)
+		if err == nil || !s.replaced(s.root, filepath.FromSlash(p), info) {
+			return err
+		}
 	}
 	if s.inaccessible(p, err) {
 		return nil
 	}
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
+	// Gone or replaced, or a directory above it was, by a file or a symlink
+	// out of the root, through which it can't be looked at: listing the
+	// directory that has it tells, and fails with what else is wrong.
 	s.lists[path.Dir(p)] = true
 	return nil
 }
@@ -576,7 +593,7 @@ func (s *fileWatchScan) listable(p string) bool {
 // from the root when dir is nil: what appeared or was replaced in it is
 // visited, what is gone removed, and the rest stat'ed again. The
 // directories in it still to list are listed from it.
-func (s *fileWatchScan) list(dir *os.Root, p string) error {
+func (s *fileWatchScan) list(dir *os.Root, p string, reuseFileInfo bool) error {
 	name := s.base(p)
 	if dir == nil {
 		dir, name = s.root, filepath.FromSlash(p)
@@ -588,7 +605,7 @@ func (s *fileWatchScan) list(dir *os.Root, p string) error {
 		}
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errWatchRootChanged) {
 			// Gone or replaced: what has it knows.
-			return s.list(nil, path.Dir(p))
+			return s.list(nil, path.Dir(p), false)
 		}
 		if s.inaccessible(p, err) {
 			return nil
@@ -597,6 +614,9 @@ func (s *fileWatchScan) list(dir *os.Root, p string) error {
 	}
 	defer d.close()
 	if err := s.enroll(p, d.info); err != nil {
+		if p != "." && s.replaced(dir, name, d.info) {
+			return s.list(nil, path.Dir(p), false)
+		}
 		return err
 	}
 	s.set(p, d.info)
@@ -611,6 +631,9 @@ func (s *fileWatchScan) list(dir *os.Root, p string) error {
 				continue
 			}
 			seen[name] = true
+			if reuseFileInfo && fileWatchUnchangedEntry(entry, s.entries[child]) {
+				continue
+			}
 			info, err := s.entryInfo(d, entry, child)
 			if errors.Is(err, fs.ErrNotExist) {
 				s.races[p] = true
@@ -626,10 +649,13 @@ func (s *fileWatchScan) list(dir *os.Root, p string) error {
 			if old, ok := s.entries[child]; ok {
 				if old.id == fileWatchEntryOf(info).id {
 					s.set(child, info)
-					if err := s.enroll(child, info); err != nil {
+					err := s.enroll(child, info)
+					if err == nil {
+						continue
+					}
+					if !s.replaced(d.root, name, info) {
 						return err
 					}
-					continue
 				}
 				s.removeTree(child)
 			}
@@ -642,6 +668,9 @@ func (s *fileWatchScan) list(dir *os.Root, p string) error {
 		}
 		if s.inaccessible(p, err) {
 			return nil // what is gone is not known
+		}
+		if p != "." && errors.Is(err, fs.ErrNotExist) {
+			return s.list(nil, path.Dir(p), false) // removed while it was read
 		}
 		if err != nil {
 			return err
@@ -656,13 +685,20 @@ func (s *fileWatchScan) list(dir *os.Root, p string) error {
 		if child := path.Join(p, name); s.lists[child] {
 			delete(s.lists, child)
 			if s.listable(child) {
-				if err := s.list(d.root, child); err != nil {
+				if err := s.list(d.root, child, reuseFileInfo); err != nil {
 					return err
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// replaced reports whether what is at name in dir is gone or no longer
+// info, as when the backend couldn't watch it.
+func (s *fileWatchScan) replaced(dir *os.Root, name string, info os.FileInfo) bool {
+	now, err := dir.Lstat(name)
+	return err != nil || fileWatchEntryOf(now).id != fileWatchEntryOf(info).id
 }
 
 // fileWatchDir is a directory of the tree, open to be read: root holds
@@ -715,12 +751,17 @@ func (s *fileWatchScan) openDir(dir *os.Root, name, p string, want fileWatchEntr
 
 // openError is what opening directory p, at name in dir, failing with err
 // says: errWatchRootChanged when it is no longer the directory want, as
-// when a symlink replaced it, which the root follows only within dir.
+// when a symlink replaced it, or a directory above it in name, which the
+// root follows only within dir.
 func (s *fileWatchScan) openError(err error, dir *os.Root, name, p string, want fileWatchEntry) error {
 	if errors.Is(err, fs.ErrNotExist) || s.inaccessible(p, err) {
 		return s.pathError(err, p)
 	}
 	checked, statErr := dir.Lstat(name)
+	if statErr != nil && name != s.base(p) {
+		// A directory between dir and p was replaced: what has p knows.
+		return &os.PathError{Op: "watch", Path: s.osPath(p), Err: errWatchRootChanged}
+	}
 	if statErr != nil {
 		return s.pathError(statErr, p)
 	}
@@ -738,7 +779,13 @@ func (s *fileWatchScan) visit(dir *os.Root, p string, info os.FileInfo) error {
 	if err := s.w.ctx.Err(); err != nil {
 		return err
 	}
-	if len(s.entries) >= s.w.opts.MaxEntries || len(s.races) > s.w.opts.MaxEntries {
+	// An update can see what moved at its new path before it finds it gone
+	// from the old one: update counts again once it is done.
+	count := len(s.entries)
+	if s.before != nil {
+		count /= 2
+	}
+	if count >= s.w.opts.MaxEntries || len(s.races) > s.w.opts.MaxEntries {
 		return ErrWatchLimit
 	}
 	gone := func() error {
@@ -839,6 +886,10 @@ func (s *fileWatchScan) visit(dir *os.Root, p string, info os.FileInfo) error {
 		}
 		if err == io.EOF || s.inaccessible(p, err) {
 			return nil // what it could list
+		}
+		if p != "." && errors.Is(err, fs.ErrNotExist) {
+			s.removeTree(p) // while it was read
+			return gone()
 		}
 		if err != nil {
 			return err

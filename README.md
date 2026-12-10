@@ -34,7 +34,10 @@ window, can mix them:
 Either way, an app is a single Go binary of a few megabytes, focused on low
 memory and CPU use.
 
-- **Pure Go, no cgo**: build for every platform from any machine.
+- **Pure Go, no cgo**: build for every desktop from any machine.
+- **Phones too**: the same app on iOS and Android, pages in their web
+  views and native UI on their GPUs, with live reload on a simulator,
+  an emulator or a device, and builds for the App Store and Google Play.
 - **Typed IPC** for pages: bind Go services, stream values through channels
   and send typed events; the TypeScript client is generated from your Go
   code.
@@ -77,26 +80,25 @@ import { Greeter } from "./mygo"; // generated
 document.body.textContent = await Greeter.greet("Ada");
 ```
 
-A window with native UI, whose view is a Go function of the app's state:
+A window with native UI, whose view runs once and follows the app's state in
+signals:
 
 ```go
-type counter struct{ n int }
+var page = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12))
 
-func (s *counter) view(c *ui.Context) {
-	ui.Column(c).Fill().Center().Gap(12).Children(func() {
-		ui.Text(c, fmt.Sprint(s.n)).FontSize(40).Bold()
-		if ui.PrimaryButton(c, "Increment").Clicked() {
-			s.n++
-		}
+func view() {
+	n := ui.NewSignal(0)
+	ui.Column().Style(page).Children(func() {
+		ui.Textf("%d", n).Style(s.FontSize(40), s.FontWeight(s.Bold))
+		ui.PrimaryButton("Increment").OnClick(func() { n.Update(func(v int) int { return v + 1 }) })
 	})
 }
 
 func main() {
-	s := &counter{}
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:   "Counter",
-			Content: ui.View(s.view),
+			Content: ui.View(view),
 		})
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -119,7 +121,7 @@ bun run dev
 An app of native UI needs Go alone:
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@latest init -template native my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.10 init -template native my-app
 cd my-app
 go tool mygo dev
 ```

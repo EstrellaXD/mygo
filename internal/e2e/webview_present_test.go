@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -53,33 +54,29 @@ func greenish(r, g, b uint8) bool { return g > 150 && r < 80 && b < 80 }
 // shows scaled, and takes clicks where it shows, at its own coordinates,
 // but in the corners cut off.
 func TestContentWindowWebViewRoundedScaled(t *testing.T) {
-	var view *mygo.WebView
-	var scale atomic.Value // float32
-	scale.Store(float32(1))
-	var frame atomic.Pointer[ui.Rect]
-	w := newWindow(t, mygo.WindowOptions{Title: "Web view rounded", Width: 400, Height: 300, Content: ui.View(func(c *ui.Context) {
-		c.Root().Background(ui.Transparent)
+	view := ui.NewSignal[*mygo.WebView](nil)
+	scale := ui.NewSignal(float32(1))
+	var panel ui.Element // main thread only
+	// Frames painting the panel since the web view went in it, whose
+	// placement such a frame tells the window.
+	var painted atomic.Int32
+	w := newWindow(t, mygo.WindowOptions{Title: "Web view rounded", Width: 400, Height: 300, Content: ui.View(func() {
+		clearBackground()
 		// A patch of native UI, where the display is read to tell it can
 		// be.
-		ui.Box(c).Absolute().Left(4).Top(4).Size(40, 40).Background(ui.RGB(0, 200, 0))
-		k := scale.Load().(float32)
-		ui.Box(c).Absolute().Left(60).Top(50).Size(280, 200).Scale(k, k).Children(func() {
-			if view != nil {
-				e := ui.WebView(c, view).Grow(1).Radius(40)
-				e.Draw(func(*ui.Painter, ui.Rect) {
-					// Where it shows, scaled.
-					x0, y0 := e.LocalToWindow(0, 0)
-					x1, y1 := e.LocalToWindow(280, 200)
-					frame.Store(&ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0})
-				})
-			}
+		ui.Box().Style(style.Position(style.Absolute), style.Left(4), style.Top(4), style.Width(40), style.Height(40), style.Background(style.RGB(0, 200, 0)))
+		panel = ui.Box().Style(style.Dynamic(func() style.Attr {
+			return style.Of(style.Position(style.Absolute), style.Left(60), style.Top(50), style.Width(280), style.Height(200),
+				style.Pose(style.Transform{Scale: scale.Get(), OriginX: style.Frac(0), OriginY: style.Frac(0)}))
+		})).Draw(countFrames(&painted)).Children(func() {
+			webViewSlot(view, style.Of(style.Grow(1), style.Radius(40)))
 		})
 	})})
 	v, err := w.NewWebView(mygo.WebViewOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Update(func() { view = v })
+	mygo.RunOnMain(func() { painted.Store(0); view.Set(v) })
 	// The page notes its sizes as it resizes, with what the test was
 	// doing then.
 	v.Page().LoadHTML(`<!doctype html><body style="margin:0;height:100vh;background:#f00"
@@ -93,12 +90,15 @@ requestAnimationFrame(() => requestAnimationFrame(() => { window.ready = true })
 	w.Focus()
 	at := func(want float32) ui.Rect {
 		t.Helper()
+		var f ui.Rect
 		eventually(t, "the web view placed", func() bool {
-			w.Invalidate()
-			f := frame.Load()
-			return f != nil && math.Abs(float64(f.W-280*want)) < 0.5
+			if painted.Load() == 0 {
+				return false
+			}
+			f = onMain(panel.Bounds)
+			return math.Abs(float64(f.W-280*want)) < 0.5
 		})
-		return *frame.Load()
+		return f
 	}
 	// The display is read as it shows the native UI around the page, which
 	// goes the same way to the screen: where it cannot be read (macOS
@@ -165,7 +165,7 @@ requestAnimationFrame(() => requestAnimationFrame(() => { window.ready = true })
 		t.Fatal(err)
 	}
 
-	scale.Store(float32(0.5))
+	w.Update(func() { scale.Set(0.5) })
 	f = at(0.5)
 	shows("scaled by half", f)
 	drawn()
@@ -190,5 +190,68 @@ requestAnimationFrame(() => requestAnimationFrame(() => { window.ready = true })
 	eventually(t, "the click after the one in the corner", func() bool { return len(downs()) >= 3 })
 	if n := len(downs()); n != 3 {
 		t.Errorf("the page got %d clicks: want none in its corner cut off", n-2)
+	}
+}
+
+// TestContentWindowWebViewFades shows a red page in a web view its element
+// holds at half opacity over a transparent window, over a blue one: the
+// page itself fades, showing the window behind it through, instead of
+// covering it at full strength.
+func TestContentWindowWebViewFades(t *testing.T) {
+	newWindow(t, mygo.WindowOptions{X: 40, Y: 40, Width: 400, Height: 300, Frameless: true, Content: ui.View(func() {
+		setBackground(style.RGB(0, 0, 255))
+	})})
+	view := ui.NewSignal[*mygo.WebView](nil)
+	w := newWindow(t, mygo.WindowOptions{X: 40, Y: 40, Width: 400, Height: 300, Frameless: true, Transparent: true, AlwaysOnTop: true, Content: ui.View(func() {
+		clearBackground()
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Opacity(0.5)).Children(func() {
+			webViewSlot(view, style.Grow(1))
+		})
+	})})
+	v, err := w.NewWebView(mygo.WebViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mygo.RunOnMain(func() { view.Set(v) })
+	v.Page().LoadHTML(`<!doctype html><body style="margin:0;height:100vh;background:#f00">
+	<script>
+	requestAnimationFrame(() => requestAnimationFrame(() => { window.ready = true }))
+	</script></body>`, "")
+	waitForPage(t, v.Page(), "window.ready")
+	w.Focus()
+	// Only a window of Windows composites what is behind it into what the
+	// screen reads; the ARM64 runners' GDI never shows what DirectComposition
+	// composes, as in TestContentWindowTransparent.
+	noRedirect, _, onWindows := composition(w)
+	if !onWindows {
+		t.Skip("reads the screen through a window of Windows")
+	}
+	if !canCompose() {
+		t.Skip("no DirectComposition: the window keeps its bitmap")
+	}
+	if !noRedirect {
+		t.Fatal("a transparent window of native UI has a redirection bitmap")
+	}
+	// Some displays, as the Windows ARM64 runners', never show GDI what
+	// DirectComposition composes: there the page never reads, and nothing
+	// tells it apart from a page not shown yet.
+	var seen string
+	readable := false
+	for deadline := time.Now().Add(3 * time.Second); !readable && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		r, g, b, ok := screenPixel(w, 200, 150)
+		seen = fmt.Sprintf("#%02x%02x%02x (read %v)", r, g, b, ok)
+		readable = ok && r > 90 && g < 80
+	}
+	if !readable {
+		t.Skipf("the screen does not show the page: not reading what it composites (%s)", seen)
+	}
+	if !wait.Poll(func() bool {
+		r, g, b, _ := screenPixel(w, 200, 150)
+		seen = fmt.Sprintf("#%02x%02x%02x", r, g, b)
+		// Half the red page over the blue window behind: a purple of the
+		// two, neither one's alone.
+		return r > 90 && r < 200 && g < 60 && b > 90 && b < 200
+	}) {
+		t.Fatalf("the page at half opacity shows %s: want red mixed with the blue window behind it", seen)
 	}
 }

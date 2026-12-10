@@ -1,18 +1,21 @@
 package richtext
 
 import (
-	"sync"
 	"time"
-	"weak"
+
+	"github.com/egoist/mygo/internal/reactive"
 )
 
 // Document is what an Editor edits: a Text, its
 // selection with the attributes typing gets there, and the history of
-// undo, which the app keeps from frame to frame, as it keeps a TextBuffer.
-// Its methods are safe from any goroutine: a toolbar, a menu or a timer
-// formats and edits it while the editor shows it, and the editor follows
-// what changed at its next frame (schedule changes from other goroutines
-// with Window.Update, so that a frame comes).
+// undo, which the app keeps as long as it shows the text. A toolbar, a
+// menu or a timer formats and edits it while the editor shows it, and the
+// editor follows what changed, laying out the paragraphs that changed
+// alone. What reads it in a binding follows it too: a toolbar's button
+// reading Formatting shows the selection's formats as they change.
+//
+// Use it on the main thread, as signals are (Context.Post from other
+// goroutines). The Text it returns is a value any goroutine can read.
 //
 // Commands act on the selection as the editor's shortcuts do: on a range
 // they change its runs or paragraphs, as one step of undo; on a caret,
@@ -20,7 +23,6 @@ import (
 // typed text gets and the next move of the caret forgets, as ⌘B does in
 // NSTextView.
 type Document struct {
-	mu      sync.Mutex
 	text    Text
 	anchor  int
 	caret   int
@@ -32,19 +34,36 @@ type Document struct {
 	undo, redo []undoStep
 	lastEdit   time.Time
 	coalesce   bool // typing may join the last step
+	// join makes the next edit join the last step, whenever it was made:
+	// an input method's commit joins the deletion of the selection its
+	// composition replaced.
+	join bool
 	// log is what changed since the versions the editor last saw, for it
 	// to lay out only the paragraphs that changed.
 	log []change
 	// newID names the paragraphs edits make (IdentifyParagraphs).
 	newID func() string
-	// shownIn is the editor built last that shows the document, for
-	// VisibleParagraphs and CaretRect: an app that shows it in two
-	// editors reads each one's right after building it. What was read is
-	// kept in that editor, for its next paint to tell whether it moved
-	// what was read; readNone is set when the app read them with no
-	// editor yet, for the first to paint to ask for another frame.
-	shownIn  weak.Pointer[view]
-	readNone bool
+	// sig counts the changes of the document, of its text, selection,
+	// typing attributes or history, which its readers follow; at is what
+	// they were as the method changing them started (lock).
+	sig   *reactive.Signal[uint64]
+	at    docState
+	depth int
+	// shown is the editor made last that shows the document, for
+	// CaretRect and VisibleParagraphs.
+	shown *editor
+}
+
+// docState is what of a document its readers follow.
+type docState struct {
+	version, selVersion uint64
+	anchor, caret       int
+	typing              *Attributes
+	undo, redo          int
+}
+
+func (d *Document) state() docState {
+	return docState{d.version, d.selVersion, d.anchor, d.caret, d.typing, len(d.undo), len(d.redo)}
 }
 
 // change is a change of a document: the runes from start to oldEnd
@@ -60,7 +79,18 @@ type undoStep struct {
 	before, after         Text
 	selBefore, selAfter   [2]int
 	start, oldEnd, newEnd int
+	// parts are its replacements in the order they were made, each in the
+	// text the ones before it left, for undo and redo to tell the editor
+	// of one by one, as the edit did; nil past maxUndoParts (typing a
+	// while), for them to tell it of the region.
+	parts []change
 }
+
+// maxUndoParts is how many replacements a step of undo keeps: more than
+// the edits that move text need (a move is two), and well under the 128
+// changes the log keeps for the editor, past which it lays the whole text
+// out again. A longer step, as typing a while, is one region.
+const maxUndoParts = 16
 
 // NewDocument returns a document of text, its caret at the end.
 func NewDocument(text Text) *Document {
@@ -68,24 +98,50 @@ func NewDocument(text Text) *Document {
 	return &Document{text: text, anchor: n, caret: n, version: 1}
 }
 
+// lock starts a method of the document, and unlock ends it: what reads
+// the document hears of what it changed once the outermost ends.
 func (d *Document) lock() {
-	d.mu.Lock()
 	if d.version == 0 {
 		d.version = 1 // the zero value is an empty document
 	}
+	if d.sig == nil {
+		d.sig = reactive.NewSignal(uint64(0)).OwnedWrite()
+	}
+	if d.depth == 0 {
+		d.at = d.state()
+	}
+	d.depth++
+}
+
+func (d *Document) unlock() {
+	d.depth--
+	if d.depth == 0 && d.state() != d.at {
+		d.sig.Set(d.sig.Peek() + 1)
+	}
+}
+
+// track has the binding running follow the document.
+func (d *Document) track() {
+	if d.sig == nil {
+		d.lock()
+		d.unlock()
+	}
+	d.sig.Get()
 }
 
 // Text returns the text of the document, which later edits leave as it is.
 func (d *Document) Text() Text {
 	d.lock()
-	defer d.mu.Unlock()
+	d.track()
+	defer d.unlock()
 	return d.text
 }
 
 // Version counts the changes of the document's text.
 func (d *Document) Version() uint64 {
 	d.lock()
-	defer d.mu.Unlock()
+	d.track()
+	defer d.unlock()
 	return d.version
 }
 
@@ -93,7 +149,7 @@ func (d *Document) Version() uint64 {
 // a step of undo, and clears the history. The selection goes to the end.
 func (d *Document) SetText(text Text) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	old := d.text.Len()
 	d.text = d.identify(text, 0, text.ParagraphCount()-1)
 	d.undo, d.redo = nil, nil
@@ -107,7 +163,8 @@ func (d *Document) SetText(text Text) {
 // it ends and the caret is, equal for a caret.
 func (d *Document) Selection() (anchor, caret int) {
 	d.lock()
-	defer d.mu.Unlock()
+	d.track()
+	defer d.unlock()
 	return d.anchor, d.caret
 }
 
@@ -115,7 +172,7 @@ func (d *Document) Selection() (anchor, caret int) {
 // caret at caret when they are equal; the editor scrolls it into view.
 func (d *Document) SetSelection(anchor, caret int) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	d.setSelection(anchor, caret)
 }
 
@@ -137,7 +194,8 @@ func (d *Document) span() (int, int) {
 // without a link, code or tag at their edges, as NSTextView derives them.
 func (d *Document) TypingAttributes() Attributes {
 	d.lock()
-	defer d.mu.Unlock()
+	d.track()
+	defer d.unlock()
 	return d.typingAttributes()
 }
 
@@ -185,7 +243,7 @@ func typingAttributes(t Text, start, end int) Attributes {
 // the caret moves.
 func (d *Document) SetTypingAttributes(a Attributes) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	a.Attachment = nil
 	d.typing = &a
 }
@@ -202,27 +260,32 @@ func (d *Document) changed(start, oldEnd, newEnd int) {
 }
 
 // since returns the change from version v to the document's, as one
-// region, and whether the log holds all of it.
-func (d *Document) since(v uint64) (change, bool) {
+// region, the changes it is made of in the order they were made, and
+// whether the log holds all of it. The changes are the log's, which the
+// next change of the document reuses.
+func (d *Document) since(v uint64) (change, []change, bool) {
 	if v == d.version {
-		return change{version: v}, true
+		return change{version: v}, nil, true
 	}
 	var c change
-	found := false
-	for _, l := range d.log {
+	from := -1
+	for i, l := range d.log {
 		if l.version <= v {
 			continue
 		}
-		if !found {
+		if from < 0 {
 			if l.version != v+1 {
-				return change{}, false
+				return change{}, nil, false
 			}
-			c, found = l, true
+			c, from = l, i
 			continue
 		}
 		c = composeChanges(c, l)
 	}
-	return c, found && c.version == d.version
+	if from < 0 || c.version != d.version {
+		return change{}, nil, false
+	}
+	return c, d.log[from:], true
 }
 
 // composeChanges returns the change a then b make together.
@@ -312,12 +375,18 @@ func (d *Document) apply(step *undoStep, start, removed, inserted int, t Text) {
 	formatted := t.text == d.text.text // the text is the same: only formats changed
 	d.text = t
 	if step != nil {
+		part := change{start: start, oldEnd: start + removed, newEnd: start + inserted}
 		if step.start < 0 {
-			step.start, step.oldEnd, step.newEnd = start, start+removed, start+inserted
+			step.start, step.oldEnd, step.newEnd = part.start, part.oldEnd, part.newEnd
+			step.parts = []change{part}
 		} else {
-			c := composeChanges(change{start: step.start, oldEnd: step.oldEnd, newEnd: step.newEnd},
-				change{start: start, oldEnd: start + removed, newEnd: start + inserted})
+			c := composeChanges(change{start: step.start, oldEnd: step.oldEnd, newEnd: step.newEnd}, part)
 			step.start, step.oldEnd, step.newEnd = c.start, c.oldEnd, c.newEnd
+			if step.parts != nil && len(step.parts) < maxUndoParts {
+				step.parts = append(step.parts, part)
+			} else {
+				step.parts = nil
+			}
 		}
 		step.after = t
 	}
@@ -373,16 +442,22 @@ func mapPosition(p, start, removed, inserted int, upper bool) int {
 //	})
 func (d *Document) Edit(fn func(e *Edit)) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	d.edit(false, fn)
 }
+
+// clock is the time typing's steps of undo are joined by: the wall
+// clock's, or a test's.
+var clock = time.Now
 
 // edit runs fn as a step of undo, joined to the last one when join is set
 // and the last edit was typing a moment ago.
 func (d *Document) edit(join bool, fn func(e *Edit)) {
-	now := time.Now()
+	now := clock()
 	var step *undoStep
-	if join && d.coalesce && now.Sub(d.lastEdit) < time.Second && len(d.undo) > 0 {
+	joinLast := d.join
+	d.join = false
+	if len(d.undo) > 0 && (joinLast || join && d.coalesce && now.Sub(d.lastEdit) < time.Second) {
 		step = &d.undo[len(d.undo)-1]
 	} else {
 		d.undo = append(d.undo, undoStep{before: d.text, after: d.text, selBefore: [2]int{d.anchor, d.caret}, start: -1})
@@ -419,7 +494,7 @@ func (d *Document) edit(join bool, fn func(e *Edit)) {
 // the document's methods. nil stops naming paragraphs.
 func (d *Document) IdentifyParagraphs(newID func() string) {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	d.newID = newID
 	if t := d.identify(d.text, 0, d.text.ParagraphCount()-1); !t.Same(d.text) {
 		d.text = t
@@ -444,13 +519,15 @@ func (d *Document) identify(t Text, pa, pz int) Text {
 // CanUndo and CanRedo report whether there is a step to undo or redo.
 func (d *Document) CanUndo() bool {
 	d.lock()
-	defer d.mu.Unlock()
+	d.track()
+	defer d.unlock()
 	return len(d.undo) > 0
 }
 
 func (d *Document) CanRedo() bool {
 	d.lock()
-	defer d.mu.Unlock()
+	d.track()
+	defer d.unlock()
 	return len(d.redo) > 0
 }
 
@@ -458,13 +535,13 @@ func (d *Document) CanRedo() bool {
 // restoring the text, its attributes and the selection.
 func (d *Document) Undo() {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	d.takeBack(false)
 }
 
 func (d *Document) Redo() {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	d.takeBack(true)
 }
 
@@ -480,13 +557,26 @@ func (d *Document) takeBack(redo bool) {
 	s := (*from)[n-1]
 	(*from)[n-1] = undoStep{}
 	*from = (*from)[:n-1]
-	if redo {
+	switch {
+	case redo:
 		d.text = s.after
-		d.changed(s.start, s.oldEnd, s.newEnd)
+		for _, p := range s.parts {
+			d.changed(p.start, p.oldEnd, p.newEnd)
+		}
+		if s.parts == nil {
+			d.changed(s.start, s.oldEnd, s.newEnd)
+		}
 		d.setSelection(s.selAfter[0], s.selAfter[1])
-	} else {
+	default:
+		// The parts taken back from the last.
 		d.text = s.before
-		d.changed(s.start, s.newEnd, s.oldEnd)
+		for i := len(s.parts) - 1; i >= 0; i-- {
+			p := s.parts[i]
+			d.changed(p.start, p.newEnd, p.oldEnd)
+		}
+		if s.parts == nil {
+			d.changed(s.start, s.newEnd, s.oldEnd)
+		}
 		d.setSelection(s.selBefore[0], s.selBefore[1])
 	}
 	*to = append(*to, s)
@@ -496,6 +586,6 @@ func (d *Document) takeBack(redo bool) {
 // what is typed next undoes on its own.
 func (d *Document) BreakUndoCoalescing() {
 	d.lock()
-	defer d.mu.Unlock()
+	defer d.unlock()
 	d.coalesce = false
 }

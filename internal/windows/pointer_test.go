@@ -30,6 +30,22 @@ func TestPointerInfoLayout(t *testing.T) {
 	if o := unsafe.Offsetof(pointerTouchInfo{}.Pressure); o != 140 {
 		t.Errorf("POINTER_TOUCH_INFO's pressure at %d, want 140", o)
 	}
+	if o := unsafe.Offsetof(pointerTouchInfo{}.Contact); o != 104 {
+		t.Errorf("POINTER_TOUCH_INFO's rcContact at %d, want 104", o)
+	}
+}
+
+// A finger's contact is the size of rcContact, where the touchscreen tells
+// it (TOUCH_MASK_CONTACTAREA), as a palm erasing a whiteboard (#1879).
+func TestTouchContact(t *testing.T) {
+	info := pointerTouchInfo{Contact: rect{Left: 100, Top: 200, Right: 160, Bottom: 290}}
+	if w, h := touchContact(&info); w != 0 || h != 0 {
+		t.Errorf("no contact area in the mask: %d x %d, want 0 x 0", w, h)
+	}
+	info.Mask = touchMaskContactArea | touchMaskPressure
+	if w, h := touchContact(&info); w != 60 || h != 90 {
+		t.Errorf("contact %d x %d, want 60 x 90", w, h)
+	}
 }
 
 // The cursors Windows lacks are drawn: opaque in the middle, transparent
@@ -58,5 +74,30 @@ func TestDrawnCursors(t *testing.T) {
 	mask := byte(0x80 >> (hx % 8))
 	if in[above]&mask != 0 || inXor[above]&mask != 0 || out[above]&mask != 0 || outXor[above]&mask == 0 {
 		t.Error("the plus and the minus are not told apart above the lens's center")
+	}
+}
+
+// A touchpad scrolls precisely even when its driver sends whole notches;
+// a mouse wheel's notches do not, while a fraction of one does.
+func TestWheelPrecise(t *testing.T) {
+	if n := unsafe.Sizeof(inputMessageSource{}); n != 8 {
+		t.Errorf("INPUT_MESSAGE_SOURCE is %d bytes, want 8", n)
+	}
+	const imdtMouse = 0x02
+	for _, c := range []struct {
+		delta  int16
+		device uint32
+		want   bool
+	}{
+		{120, 0, false},
+		{-240, imdtMouse, false},
+		{40, 0, true},
+		{-7, imdtMouse, true},
+		{120, imdtTouchpad, true},
+		{-360, imdtTouchpad, true},
+	} {
+		if got := wheelPrecise(c.delta, c.device); got != c.want {
+			t.Errorf("wheelPrecise(%d, %#x) = %v, want %v", c.delta, c.device, got, c.want)
+		}
 	}
 }

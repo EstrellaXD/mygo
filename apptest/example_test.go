@@ -26,8 +26,8 @@ type mail struct {
 
 func newMail() *mail {
 	a := &mail{}
-	a.inbox = mygo.NewWindow(mygo.WindowOptions{Title: "Inbox", Content: ui.View(func(c *ui.Context) {
-		ui.Text(c, "Inbox")
+	a.inbox = mygo.NewWindow(mygo.WindowOptions{Title: "Inbox", Content: ui.View(func() {
+		ui.Text("Inbox")
 	})})
 	return a
 }
