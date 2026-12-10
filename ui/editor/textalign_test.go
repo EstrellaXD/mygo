@@ -105,6 +105,31 @@ func TestTextAlignEndWithoutWrapKeepsShortLinesInView(t *testing.T) {
 	if _, h := st.ed.scrollbars(); h {
 		t.Errorf("lines that fit show a horizontal scroll bar: %v wide in %v", st.ed.contentWidth(), st.ed.hTrack())
 	}
+
+	spaces := "Title" + strings.Repeat(" ", 100)
+	st = &State{Buffer: NewBuffer(spaces), TextAlign: style.End}
+	tt = newTester(func() { View(st).Style(fillStyle) }, 600, 400)
+	tt.Frame()
+	st.Select(len(spaces), len(spaces))
+	tt.Frame()
+	if r, ok := st.ed.caretRect(len(spaces)); !ok || r.X-st.ed.scrollX > st.ed.r.W-st.ed.textX {
+		t.Errorf("the caret after 100 spaces is out of view: at %v, scrolled %v", r.X, st.ed.scrollX)
+	}
+}
+
+func TestTextAlignSpaceBetweenLeavesRightToLeftRows(t *testing.T) {
+	st := &State{Buffer: NewBuffer(strings.Repeat("abc אבג def ", 40)), TextAlign: style.SpaceBetween, SoftWrap: true}
+	tt := newTester(func() { View(st).Style(fillStyle) }, 600, 400)
+	tt.Frame()
+	l := st.ed.view.line(0)
+	if len(l.rows) < 2 {
+		t.Fatalf("the line does not wrap: %d rows", len(l.rows))
+	}
+	for i, r := range l.rows {
+		if r.gap != 0 {
+			t.Errorf("row %d, with right-to-left text, is justified by %v", i, r.gap)
+		}
+	}
 }
 
 func TestOffsetAtCountsTheHangingIndentOfStartRows(t *testing.T) {
