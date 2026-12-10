@@ -14,9 +14,13 @@ import { Route as Char123LangChar125RouteRouteImport } from './routes/{-$lang}/r
 import { Route as Char123LangChar125IndexRouteImport } from './routes/{-$lang}/index'
 import { Route as Char123LangChar125404RouteImport } from './routes/{-$lang}/404'
 import { Route as Char123LangChar125BenchmarksRouteImport } from './routes/{-$lang}/benchmarks'
+import { Route as Char123LangChar125ContributorsRouteImport } from './routes/{-$lang}/contributors'
 import { Route as Char123LangChar125DocsRouteRouteImport } from './routes/{-$lang}/docs/route'
 import { Route as Char123LangChar125ShowcaseRouteImport } from './routes/{-$lang}/showcase'
 import { Route as Char123LangChar125SponsorsRouteImport } from './routes/{-$lang}/sponsors'
+import { Route as Char123LangChar125BlogIndexRouteImport } from './routes/{-$lang}/blog/index'
+import { Route as Char123LangChar125BlogSlugRouteImport } from './routes/{-$lang}/blog/$slug'
+import { Route as Char123LangChar125BlogRssDotxmlRouteImport } from './routes/{-$lang}/blog/rss[.]xml'
 import { Route as Char123LangChar125DocsIndexRouteImport } from './routes/{-$lang}/docs/index'
 import { Route as Char123LangChar125DocsSplatRouteImport } from './routes/{-$lang}/docs/$'
 import { Route as Char123LangChar125DocsSearchDotjsonRouteImport } from './routes/{-$lang}/docs/search[.]json'
@@ -47,6 +51,12 @@ const Char123LangChar125BenchmarksRoute =
     path: '/benchmarks',
     getParentRoute: () => Char123LangChar125RouteRoute,
   } as any)
+const Char123LangChar125ContributorsRoute =
+  Char123LangChar125ContributorsRouteImport.update({
+    id: '/contributors',
+    path: '/contributors',
+    getParentRoute: () => Char123LangChar125RouteRoute,
+  } as any)
 const Char123LangChar125DocsRouteRoute =
   Char123LangChar125DocsRouteRouteImport.update({
     id: '/docs',
@@ -63,6 +73,24 @@ const Char123LangChar125SponsorsRoute =
   Char123LangChar125SponsorsRouteImport.update({
     id: '/sponsors',
     path: '/sponsors',
+    getParentRoute: () => Char123LangChar125RouteRoute,
+  } as any)
+const Char123LangChar125BlogIndexRoute =
+  Char123LangChar125BlogIndexRouteImport.update({
+    id: '/blog/',
+    path: '/blog/',
+    getParentRoute: () => Char123LangChar125RouteRoute,
+  } as any)
+const Char123LangChar125BlogSlugRoute =
+  Char123LangChar125BlogSlugRouteImport.update({
+    id: '/blog/$slug',
+    path: '/blog/$slug',
+    getParentRoute: () => Char123LangChar125RouteRoute,
+  } as any)
+const Char123LangChar125BlogRssDotxmlRoute =
+  Char123LangChar125BlogRssDotxmlRouteImport.update({
+    id: '/blog/rss.xml',
+    path: '/blog/rss.xml',
     getParentRoute: () => Char123LangChar125RouteRoute,
   } as any)
 const Char123LangChar125DocsIndexRoute =
@@ -90,22 +118,30 @@ export interface FileRoutesByFullPath {
   '/{-$lang}/docs': typeof Char123LangChar125DocsRouteRouteWithChildren
   '/{-$lang}/404': typeof Char123LangChar125404Route
   '/{-$lang}/benchmarks': typeof Char123LangChar125BenchmarksRoute
+  '/{-$lang}/contributors': typeof Char123LangChar125ContributorsRoute
   '/{-$lang}/showcase': typeof Char123LangChar125ShowcaseRoute
   '/{-$lang}/sponsors': typeof Char123LangChar125SponsorsRoute
   '/{-$lang}/': typeof Char123LangChar125IndexRoute
+  '/{-$lang}/blog/$slug': typeof Char123LangChar125BlogSlugRoute
+  '/{-$lang}/blog/rss.xml': typeof Char123LangChar125BlogRssDotxmlRoute
   '/{-$lang}/docs/$': typeof Char123LangChar125DocsSplatRoute
   '/{-$lang}/docs/search.json': typeof Char123LangChar125DocsSearchDotjsonRoute
+  '/{-$lang}/blog/': typeof Char123LangChar125BlogIndexRoute
   '/{-$lang}/docs/': typeof Char123LangChar125DocsIndexRoute
 }
 export interface FileRoutesByTo {
   '/measures': typeof MeasuresRoute
   '/{-$lang}/404': typeof Char123LangChar125404Route
   '/{-$lang}/benchmarks': typeof Char123LangChar125BenchmarksRoute
+  '/{-$lang}/contributors': typeof Char123LangChar125ContributorsRoute
   '/{-$lang}/showcase': typeof Char123LangChar125ShowcaseRoute
   '/{-$lang}/sponsors': typeof Char123LangChar125SponsorsRoute
   '/{-$lang}': typeof Char123LangChar125IndexRoute
+  '/{-$lang}/blog/$slug': typeof Char123LangChar125BlogSlugRoute
+  '/{-$lang}/blog/rss.xml': typeof Char123LangChar125BlogRssDotxmlRoute
   '/{-$lang}/docs/$': typeof Char123LangChar125DocsSplatRoute
   '/{-$lang}/docs/search.json': typeof Char123LangChar125DocsSearchDotjsonRoute
+  '/{-$lang}/blog': typeof Char123LangChar125BlogIndexRoute
   '/{-$lang}/docs': typeof Char123LangChar125DocsIndexRoute
 }
 export interface FileRoutesById {
@@ -115,11 +151,15 @@ export interface FileRoutesById {
   '/{-$lang}/docs': typeof Char123LangChar125DocsRouteRouteWithChildren
   '/{-$lang}/404': typeof Char123LangChar125404Route
   '/{-$lang}/benchmarks': typeof Char123LangChar125BenchmarksRoute
+  '/{-$lang}/contributors': typeof Char123LangChar125ContributorsRoute
   '/{-$lang}/showcase': typeof Char123LangChar125ShowcaseRoute
   '/{-$lang}/sponsors': typeof Char123LangChar125SponsorsRoute
   '/{-$lang}/': typeof Char123LangChar125IndexRoute
+  '/{-$lang}/blog/$slug': typeof Char123LangChar125BlogSlugRoute
+  '/{-$lang}/blog/rss.xml': typeof Char123LangChar125BlogRssDotxmlRoute
   '/{-$lang}/docs/$': typeof Char123LangChar125DocsSplatRoute
   '/{-$lang}/docs/search.json': typeof Char123LangChar125DocsSearchDotjsonRoute
+  '/{-$lang}/blog/': typeof Char123LangChar125BlogIndexRoute
   '/{-$lang}/docs/': typeof Char123LangChar125DocsIndexRoute
 }
 export interface FileRouteTypes {
@@ -130,22 +170,30 @@ export interface FileRouteTypes {
     | '/{-$lang}/docs'
     | '/{-$lang}/404'
     | '/{-$lang}/benchmarks'
+    | '/{-$lang}/contributors'
     | '/{-$lang}/showcase'
     | '/{-$lang}/sponsors'
     | '/{-$lang}/'
+    | '/{-$lang}/blog/$slug'
+    | '/{-$lang}/blog/rss.xml'
     | '/{-$lang}/docs/$'
     | '/{-$lang}/docs/search.json'
+    | '/{-$lang}/blog/'
     | '/{-$lang}/docs/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/measures'
     | '/{-$lang}/404'
     | '/{-$lang}/benchmarks'
+    | '/{-$lang}/contributors'
     | '/{-$lang}/showcase'
     | '/{-$lang}/sponsors'
     | '/{-$lang}'
+    | '/{-$lang}/blog/$slug'
+    | '/{-$lang}/blog/rss.xml'
     | '/{-$lang}/docs/$'
     | '/{-$lang}/docs/search.json'
+    | '/{-$lang}/blog'
     | '/{-$lang}/docs'
   id:
     | '__root__'
@@ -154,11 +202,15 @@ export interface FileRouteTypes {
     | '/{-$lang}/docs'
     | '/{-$lang}/404'
     | '/{-$lang}/benchmarks'
+    | '/{-$lang}/contributors'
     | '/{-$lang}/showcase'
     | '/{-$lang}/sponsors'
     | '/{-$lang}/'
+    | '/{-$lang}/blog/$slug'
+    | '/{-$lang}/blog/rss.xml'
     | '/{-$lang}/docs/$'
     | '/{-$lang}/docs/search.json'
+    | '/{-$lang}/blog/'
     | '/{-$lang}/docs/'
   fileRoutesById: FileRoutesById
 }
@@ -204,6 +256,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof Char123LangChar125BenchmarksRouteImport
       parentRoute: typeof Char123LangChar125RouteRoute
     }
+    '/{-$lang}/contributors': {
+      id: '/{-$lang}/contributors'
+      path: '/contributors'
+      fullPath: '/{-$lang}/contributors'
+      preLoaderRoute: typeof Char123LangChar125ContributorsRouteImport
+      parentRoute: typeof Char123LangChar125RouteRoute
+    }
     '/{-$lang}/docs': {
       id: '/{-$lang}/docs'
       path: '/docs'
@@ -223,6 +282,27 @@ declare module '@tanstack/react-router' {
       path: '/sponsors'
       fullPath: '/{-$lang}/sponsors'
       preLoaderRoute: typeof Char123LangChar125SponsorsRouteImport
+      parentRoute: typeof Char123LangChar125RouteRoute
+    }
+    '/{-$lang}/blog/': {
+      id: '/{-$lang}/blog/'
+      path: '/blog'
+      fullPath: '/{-$lang}/blog/'
+      preLoaderRoute: typeof Char123LangChar125BlogIndexRouteImport
+      parentRoute: typeof Char123LangChar125RouteRoute
+    }
+    '/{-$lang}/blog/$slug': {
+      id: '/{-$lang}/blog/$slug'
+      path: '/blog/$slug'
+      fullPath: '/{-$lang}/blog/$slug'
+      preLoaderRoute: typeof Char123LangChar125BlogSlugRouteImport
+      parentRoute: typeof Char123LangChar125RouteRoute
+    }
+    '/{-$lang}/blog/rss.xml': {
+      id: '/{-$lang}/blog/rss.xml'
+      path: '/blog/rss.xml'
+      fullPath: '/{-$lang}/blog/rss.xml'
+      preLoaderRoute: typeof Char123LangChar125BlogRssDotxmlRouteImport
       parentRoute: typeof Char123LangChar125RouteRoute
     }
     '/{-$lang}/docs/': {
@@ -272,9 +352,13 @@ interface Char123LangChar125RouteRouteChildren {
   Char123LangChar125DocsRouteRoute: typeof Char123LangChar125DocsRouteRouteWithChildren
   Char123LangChar125404Route: typeof Char123LangChar125404Route
   Char123LangChar125BenchmarksRoute: typeof Char123LangChar125BenchmarksRoute
+  Char123LangChar125ContributorsRoute: typeof Char123LangChar125ContributorsRoute
   Char123LangChar125ShowcaseRoute: typeof Char123LangChar125ShowcaseRoute
   Char123LangChar125SponsorsRoute: typeof Char123LangChar125SponsorsRoute
   Char123LangChar125IndexRoute: typeof Char123LangChar125IndexRoute
+  Char123LangChar125BlogSlugRoute: typeof Char123LangChar125BlogSlugRoute
+  Char123LangChar125BlogRssDotxmlRoute: typeof Char123LangChar125BlogRssDotxmlRoute
+  Char123LangChar125BlogIndexRoute: typeof Char123LangChar125BlogIndexRoute
 }
 
 const Char123LangChar125RouteRouteChildren: Char123LangChar125RouteRouteChildren =
@@ -283,9 +367,13 @@ const Char123LangChar125RouteRouteChildren: Char123LangChar125RouteRouteChildren
       Char123LangChar125DocsRouteRouteWithChildren,
     Char123LangChar125404Route: Char123LangChar125404Route,
     Char123LangChar125BenchmarksRoute: Char123LangChar125BenchmarksRoute,
+    Char123LangChar125ContributorsRoute: Char123LangChar125ContributorsRoute,
     Char123LangChar125ShowcaseRoute: Char123LangChar125ShowcaseRoute,
     Char123LangChar125SponsorsRoute: Char123LangChar125SponsorsRoute,
     Char123LangChar125IndexRoute: Char123LangChar125IndexRoute,
+    Char123LangChar125BlogSlugRoute: Char123LangChar125BlogSlugRoute,
+    Char123LangChar125BlogRssDotxmlRoute: Char123LangChar125BlogRssDotxmlRoute,
+    Char123LangChar125BlogIndexRoute: Char123LangChar125BlogIndexRoute,
   }
 
 const Char123LangChar125RouteRouteWithChildren =

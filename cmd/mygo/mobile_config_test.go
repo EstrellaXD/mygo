@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,10 +49,15 @@ func TestMobileConfigValidate(t *testing.T) {
 		`{"ios": {"launchScreen": {"background": "red"}}}`:                        "launchScreen.background",
 		`{"ios": {"backgroundModes": ["not one"]}}`:                               "backgroundModes",
 		`{"android": {"appLinks": ["https://example.com"]}}`:                      "appLinks",
+		`{"android": {"appLinks": ["example.com/"]}}`:                             "appLinks",
+		`{"android": {"appLinks": ["example.com//s"]}}`:                           "appLinks",
+		`{"android": {"appLinks": ["example.com/s?x"]}}`:                          "appLinks",
+		`{"android": {"appLinks": ["https://example.com/s"]}}`:                    "appLinks",
 		`{"android": {"adaptiveIcon": {"background": "#000"}}}`:                   "foreground",
 		`{"android": {"adaptiveIcon": {"foreground": "a.png"}}}`:                  "background",
 		`{"android": {"adaptiveIcon": {"foreground": "a", "background": "#12"}}}`: "background",
 		`{"android": {"splash": "#12345g"}}`:                                      "splash",
+		`{"android": {"launcherAlias": ".MainActivity"}}`:                         "launcherAlias",
 	} {
 		dir := t.TempDir()
 		writeBytes(t, filepath.Join(dir, jsonConfig), []byte(config))
@@ -63,7 +69,7 @@ func TestMobileConfigValidate(t *testing.T) {
 	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{
 		"ios": {"associatedDomains": ["example.com", "webcredentials:example.com", "applinks:*.example.com?mode=developer"],
 			"launchScreen": {"background": "#102030"}, "backgroundModes": ["audio"]},
-		"android": {"appLinks": ["example.com", "*.example.org"], "splash": "#fff",
+		"android": {"appLinks": ["example.com", "*.example.org", "example.net/s", "example.net/open/app"], "splash": "#fff", "launcherAlias": "com.example.old.MainActivity",
 			"adaptiveIcon": {"foreground": "fg.png", "background": "#102030"}}
 	}`))
 	if _, err := loadConfig(dir); err != nil {
@@ -93,6 +99,21 @@ func TestAndroidManifestOfConfig(t *testing.T) {
 	c.Android.Splash = "#102030"
 	if m := string(androidManifest(c, nil)); !strings.Contains(m, `android:theme="@style/`+androidSplashTheme+`"`) {
 		t.Errorf("no splash theme:\n%s", m)
+	}
+}
+
+// An app link with a path opens only that path in the app; the host's
+// other pages stay in the browser.
+func TestAndroidAppLinkPath(t *testing.T) {
+	c := &Config{Android: Android{AppLinks: []string{"example.com/s", "example.org"}}}
+	m := string(androidManifest(c, nil))
+	for _, want := range []string{
+		`<data android:scheme="https" android:host="example.com" android:path="/s" />`,
+		`<data android:scheme="https" android:host="example.org" />`,
+	} {
+		if !strings.Contains(m, want) {
+			t.Errorf("no %s in:\n%s", want, m)
+		}
 	}
 }
 
@@ -168,7 +189,7 @@ func TestAndroidIconsWithoutOne(t *testing.T) {
 // another of the same name there would clash with.
 func TestAndroidSplash(t *testing.T) {
 	res := t.TempDir()
-	if err := writeAndroidSplash(res, "#102030"); err != nil {
+	if err := writeAndroidSplash(res, Android{Splash: "#102030"}); err != nil {
 		t.Fatal(err)
 	}
 	read := func(name string) string {
@@ -186,6 +207,73 @@ func TestAndroidSplash(t *testing.T) {
 	}
 	if s := read("values/mygo_splash_color.xml"); !strings.Contains(s, `<color name="mygo_splash">#102030</color>`) {
 		t.Errorf("color: %s", s)
+	}
+	if s := read("values-v31/mygo_splash.xml"); strings.Contains(s, "windowSplashScreenAnimatedIcon") {
+		t.Errorf("the icon is hidden by default: %s", s)
+	}
+}
+
+// Without its icon, Android 12's splash is its color alone, as an iOS launch
+// screen without an image: for an app whose first frame shows its own logo.
+func TestAndroidSplashWithoutIcon(t *testing.T) {
+	c := &Config{Android: Android{HideSplashIcon: true}}
+	if m := string(androidManifest(c, nil)); !strings.Contains(m, `android:theme="@style/`+androidSplashTheme+`"`) {
+		t.Errorf("no splash theme:\n%s", m)
+	}
+	res := t.TempDir()
+	if err := writeAndroidSplash(res, c.Android); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(res, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if s := read("values-v31/mygo_splash.xml"); !strings.Contains(s, `<item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>`) {
+		t.Errorf("v31: %s", s)
+	}
+	// Without a color, the theme's stays.
+	for _, name := range []string{"values/mygo_splash.xml", "values-v31/mygo_splash.xml"} {
+		if s := read(name); strings.Contains(s, "@color/mygo_splash") {
+			t.Errorf("%s names a color: %s", name, s)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(res, "values", "mygo_splash_color.xml")); err == nil {
+		t.Error("a color without android.splash")
+	}
+}
+
+// android.splashDark is the splash screen's color in dark mode, a color
+// of values-night; without it, dark mode shows android.splash too.
+func TestAndroidSplashDark(t *testing.T) {
+	res := t.TempDir()
+	if err := writeAndroidSplash(res, Android{Splash: "#f0f0f0", SplashDark: "#101010"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"values": "#f0f0f0", "values-night": "#101010"} {
+		data, err := os.ReadFile(filepath.Join(res, name, "mygo_splash_color.xml"))
+		if err != nil || !strings.Contains(string(data), `<color name="mygo_splash">`+want+`</color>`) {
+			t.Errorf("%s: %s, %v", name, data, err)
+		}
+	}
+	res = t.TempDir()
+	if err := writeAndroidSplash(res, Android{Splash: "#f0f0f0"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(res, "values-night")); err == nil {
+		t.Error("without android.splashDark, a color for dark mode")
+	}
+	dir := t.TempDir()
+	for cfg, want := range map[string]string{
+		`{"android": {"splash": "#f0f0f0", "splashDark": "dark"}}`: "android.splashDark",
+		`{"android": {"splashDark": "#101010"}}`:                   "android.splashDark needs android.splash",
+	} {
+		writeBytes(t, filepath.Join(dir, jsonConfig), []byte(cfg))
+		if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", cfg, err)
+		}
 	}
 }
 
@@ -409,5 +497,192 @@ func TestAndroidExtractNativeLibs(t *testing.T) {
 	Android{}.packagingProps(props)
 	if len(props) != 0 {
 		t.Errorf("off by default, props %v", props)
+	}
+}
+
+// android.abis limits the ABIs a build makes, by either name, and refuses
+// one it leaves out; the host's app drops a module's libraries of the rest.
+func TestAndroidABIs(t *testing.T) {
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"android": {"abis": ["arm64", "x86_64"]}}`))
+	c, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		arch string
+		want []string
+		err  string
+	}{
+		{"", []string{"arm64-v8a", "x86_64"}, ""},
+		{"arm64", []string{"arm64-v8a"}, ""},
+		{"amd64", []string{"x86_64"}, ""},
+		{"arm", nil, "android.abis leaves out arm"},
+		{"mips", nil, "unknown Android architecture"},
+	} {
+		got, err := c.Android.buildABIs(tc.arch)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: %v, %v, want error %q", tc.arch, got, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%q: %v, %v, want %v", tc.arch, got, err, tc.want)
+		}
+	}
+	if all, err := (Android{}).buildABIs(""); err != nil || len(all) != len(androidABIs) {
+		t.Errorf("default: %v, %v", all, err)
+	}
+	if !c.Android.allows("x86_64") || c.Android.allows("armeabi-v7a") || !(Android{}).allows("armeabi-v7a") {
+		t.Error("allows")
+	}
+
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"android": {"abis": ["riscv64"]}}`))
+	if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), "android.abis") {
+		t.Errorf("unknown ABI: %v", err)
+	}
+
+	src, err := fs.ReadFile(androidHost.Files, "app/build.gradle.kts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `prop("mygoAbis")?.let { ndk { abiFilters +=`; !strings.Contains(string(src), want) {
+		t.Errorf("build.gradle.kts has no %s", want)
+	}
+}
+
+// A launcherAlias moves the launcher's entry to an activity-alias of that
+// name, so an app replacing one whose launcher activity had it keeps its
+// home-screen icons; MyGoActivity then has no entry of its own, and the
+// launcher shows one icon. Without it the manifest is as before.
+func TestAndroidLauncherAlias(t *testing.T) {
+	plain := string(androidManifest(&Config{}, nil))
+	if strings.Contains(plain, "activity-alias") || !strings.Contains(plain, `<category android:name="android.intent.category.LAUNCHER" />`) {
+		t.Errorf("manifest without launcherAlias:\n%s", plain)
+	}
+	c := &Config{URLSchemes: []string{"myapp"}, Android: Android{LauncherAlias: "com.example.old.MainActivity"}}
+	m := string(androidManifest(c, nil))
+	if n := strings.Count(m, "android.intent.category.LAUNCHER"); n != 1 {
+		t.Errorf("%d launcher entries, want 1:\n%s", n, m)
+	}
+	act := strings.Index(m, `android:name="dev.mygo.MyGoActivity"`)
+	end := strings.Index(m, "</activity>")
+	alias := strings.Index(m, `<activity-alias
+            android:name="com.example.old.MainActivity"
+            android:targetActivity="dev.mygo.MyGoActivity"
+            android:exported="true">`)
+	aliasEnd := strings.Index(m, "</activity-alias>")
+	// Android wants the target before its alias.
+	if act < 0 || end < act || alias < end || aliasEnd < alias {
+		t.Fatalf("want MyGoActivity, then the alias:\n%s", m)
+	}
+	if body := m[alias:aliasEnd]; !strings.Contains(body, "android.intent.action.MAIN") || !strings.Contains(body, "android.intent.category.LAUNCHER") {
+		t.Errorf("alias has no launcher entry:\n%s", body)
+	}
+	// Links still reach the activity itself.
+	if !strings.Contains(m[act:end], `<data android:scheme="myapp" />`) {
+		t.Errorf("the URL scheme left MyGoActivity:\n%s", m)
+	}
+}
+
+// android.v1Signing reaches the host's Gradle build as a property, which
+// turns the JAR signature on for every signing config.
+func TestAndroidV1Signing(t *testing.T) {
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"android": {"v1Signing": true}}`))
+	c, err := loadConfig(dir)
+	if err != nil || !c.Android.V1Signing {
+		t.Fatalf("%+v, %v", c.Android, err)
+	}
+	props := map[string]string{}
+	c.Android.packagingProps(props)
+	if props["mygoV1Signing"] != "true" {
+		t.Errorf("props %v", props)
+	}
+	src, err := fs.ReadFile(androidHost.Files, "app/build.gradle.kts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `if (prop("mygoV1Signing") == "true") configureEach { enableV1Signing = true }`; !strings.Contains(string(src), want) {
+		t.Errorf("build.gradle.kts has no %s", want)
+	}
+}
+
+// android.identifier is the Android app's package, in place of the
+// identifier, for an app whose package was settled before it moved to
+// MyGo: Android builds, their development app and Google Play's uploads
+// use it, every other platform the identifier.
+func TestAndroidIdentifier(t *testing.T) {
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"identifier": "dev.example.app", "android": {"identifier": "com.example.app_old"}}`))
+	c, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.forAndroid().Identifier; got != "com.example.app_old" {
+		t.Errorf("Android's identifier %q", got)
+	}
+	if got := devConfig(c.forAndroid()).Identifier; got != "com.example.app_old.dev" {
+		t.Errorf("Android's development identifier %q", got)
+	}
+	if c.Identifier != "dev.example.app" {
+		t.Errorf("the other platforms' identifier became %q", c.Identifier)
+	}
+	c.Android.Identifier = ""
+	if got := c.forAndroid().Identifier; got != "dev.example.app" {
+		t.Errorf("without android.identifier, Android's is %q", got)
+	}
+	for _, id := range []string{"app", "com.1example", "com.example-app", "com..example", "com.example."} {
+		writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"android": {"identifier": "`+id+`"}}`))
+		if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), "android.identifier") {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+}
+
+// mygo build -debug makes the release build debuggable, through a property
+// of the host's Gradle build, so that run-as and a debugger reach an app
+// signed as the releases are.
+func TestAndroidDebuggable(t *testing.T) {
+	src, err := fs.ReadFile(androidHost.Files, "app/build.gradle.kts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := string(src)[strings.Index(string(src), "release {"):]
+	if want := `isDebuggable = prop("mygoDebuggable") == "true"`; !strings.Contains(release[:strings.Index(release, "\n        }")], want) {
+		t.Errorf("the release build type has no %s", want)
+	}
+}
+
+// ios.identifier is the iOS app's bundle identifier, in place of the
+// identifier, for an app whose bundle identifier was settled before it
+// moved to MyGo: iOS builds and their development app use it, every other
+// platform the identifier.
+func TestIOSIdentifier(t *testing.T) {
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"identifier": "dev.example.app", "ios": {"identifier": "com.example.App-Old"}}`))
+	c, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.forIOS().Identifier; got != "com.example.App-Old" {
+		t.Errorf("iOS's identifier %q", got)
+	}
+	if got := devConfig(c.forIOS()).Identifier; got != "com.example.App-Old.dev" {
+		t.Errorf("iOS's development identifier %q", got)
+	}
+	if c.Identifier != "dev.example.app" || c.forAndroid().Identifier != "dev.example.app" {
+		t.Errorf("the other platforms' identifier became %q", c.Identifier)
+	}
+	c.IOS.Identifier = ""
+	if got := c.forIOS().Identifier; got != "dev.example.app" {
+		t.Errorf("without ios.identifier, iOS's is %q", got)
+	}
+	for _, id := range []string{"app", "com.example_app", "com..example", "com.example.", "com.exämple"} {
+		writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"ios": {"identifier": "`+id+`"}}`))
+		if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), "ios.identifier") {
+			t.Errorf("%s: %v", id, err)
+		}
 	}
 }

@@ -45,6 +45,29 @@ type finder struct {
 	builtW    float32 // the editor's width the bar was built for
 }
 
+// FindQuery is what find searches for, and how: the find bar's query
+// and its options.
+type FindQuery struct {
+	Text                             string
+	CaseSensitive, WholeWord, Regexp bool
+}
+
+func (f *finder) queryState() FindQuery {
+	return FindQuery{
+		Text:          f.query,
+		CaseSensitive: f.caseSens,
+		WholeWord:     f.wholeWord,
+		Regexp:        f.regex,
+	}
+}
+
+func (f *finder) setQuery(q FindQuery) {
+	f.query, f.caseSens, f.wholeWord, f.regex = q.Text, q.CaseSensitive, q.WholeWord, q.Regexp
+	f.typed = q.Text
+	f.scrollTo = false
+	f.stale = true
+}
+
 // maxMatches bounds the matches a search finds.
 const maxMatches = 100000
 
@@ -69,6 +92,9 @@ func (f *finder) show(ed *editor, replace bool) {
 	f.focusQuery = true
 	f.stale = true
 	f.scrollTo = true
+	// The bar opens anew: its match comes into view again, even one the
+	// user scrolled away from.
+	ed.forgetReveal()
 	ed.needsBuild = true
 }
 
@@ -93,6 +119,7 @@ func (f *finder) update(ed *editor) {
 	if ed.o.sharedScroll == nil {
 		ed.doReveal()
 	}
+	ed.askReveal(m.start)
 }
 
 // search finds the matches of the query in the text again when either
@@ -382,6 +409,9 @@ func (f *finder) step(ed *editor, dir int) bool {
 	f.current = i
 	m := f.matches[i]
 	ed.setSels([]sel{ed.newSel(m.start, m.end)}, revealCenter)
+	// The user asked for this match: it comes into view again, even the
+	// one shown, which the user may have scrolled away from.
+	ed.askRevealNow(m.start)
 	return true
 }
 

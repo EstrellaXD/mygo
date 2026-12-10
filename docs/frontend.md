@@ -282,7 +282,7 @@ await currentWindow.toggleMaximize();
 | `bind(method, args)` | a bound Go method, which a call may cancel, see [canceling a call](bindings.md#canceling-a-call) |
 | `isMyGo()` | whether the page runs in a MyGo window, not in a browser tab of the dev server |
 | `runtime()` | the runtime: `platform` (`"darwin"`, `"linux"` or `"win32"`), `windowId` (the Go window's `ID()`) and `version`; throws outside MyGo |
-| `currentWindow` | the page's window: `minimize`, `maximize`, `unmaximize`, `toggleMaximize`, `isMaximized`, `toggleFullScreen`, `close` and `setTitle` |
+| `currentWindow` | the page's window: `minimize`, `maximize`, `unmaximize`, `toggleMaximize`, `isMaximized`, `isMinimized`, `toggleFullScreen`, `setFullScreen`, `isFullScreen`, `close`, `setTitle`, `focus`, `isFocused`, `setSize`, `setPosition`, `center`, `setAlwaysOnTop`, `isAlwaysOnTop` and `getBounds` |
 | `onFileDrop(listener)` | files dropped on the window, with their paths |
 | `preferences()` | the accent color and the accessibility settings of the desktop; throws outside MyGo |
 | `onPreferences(listener)` | the changes of `preferences()` |
@@ -326,6 +326,18 @@ maximizeButton.onclick = () => currentWindow.toggleMaximize();
 closeButton.onclick = () => currentWindow.close();
 ```
 
+A page can ask more of its window, all of it what `Window` offers Go,
+once the app calls `mygo.BindWindowControls()` (until then these reject):
+only apps that call it link these controls. `isMinimized()`, `isFullScreen()` and `isFocused()` say where the window
+is, `getBounds()` says where and how big it is, `setFullScreen(on)` and
+`setAlwaysOnTop(on)` say where it goes, and `setSize(width, height)` and
+`setPosition(x, y)` place it, title bar included; `center()` centers it on
+the screen it is on and `focus()` brings it forward. The lengths are DIPs,
+as the window's own are: one that is not whole is rounded to the nearest,
+and one that is not a finite number is refused with a `TypeError`. A
+window in full screen keeps its size and position, and Wayland compositors
+place windows themselves, so they ignore `setPosition` there.
+
 The property is inherited: `no-drag` excludes parts of a region again, and
 buttons, links, inputs and other interactive elements inside a region stay
 clickable. Double-clicking a region does what double-clicking a title bar
@@ -364,9 +376,10 @@ the window:
 - On Linux, GTK's own title buttons, where the desktop's button layout puts
   them, centered in `TitleBarHeight` (by default the height of the
   desktop's header bars). The layout decides which buttons show, possibly
-  none, as tiling window managers are often set up. A Wayland compositor
-  that decorates windows itself, as KWin, Hyprland and Sway do, has none:
-  its own title bar holds the buttons, and a tiling one shows none. The
+  none, as tiling window managers are often set up. A tiling Wayland
+  compositor that decorates windows itself, as Hyprland and Sway do, has
+  none, and shows none of its own. On KDE Plasma, KWin draws no title bar
+  over the page: the buttons are GTK's, where KDE's layout puts them. The
   outer pixels of the page resize the window, as a frameless one's. The
   window's menu bar hides, as with `AutoHideMenuBar`: Alt and F10 show it
   above the page while its menus are open, and its shortcuts work all
@@ -389,6 +402,7 @@ CSS variables on `:root`:
 | `--mygo-titlebar-height` | the height of the title bar |
 | `--mygo-titlebar-inset-left`, `--mygo-titlebar-inset-right` | the room the controls take from the left and from the right edge |
 | `--mygo-titlebar-controls-bottom` | where the controls end, from the top edge: the bottom of the traffic lights on macOS, the title bar's height on Linux and Windows |
+| `--mygo-titlebar-controls-left`, `--mygo-titlebar-controls-right` | how far from the left edge the controls on the left start (the traffic lights' close button on macOS), and from the right edge those on the right end (`0px` on Windows) |
 
 They are `0px` in full screen, where the controls hide (on macOS they come
 back with the menu bar). The page's title bar keeps clear of the controls
@@ -540,7 +554,7 @@ starts active and is told otherwise as its DOM is ready; `windowActive()`
 of `mygo-runtime` reads the state and `onWindowActive` tells its changes.
 The material behind a transparent page follows on its own (macOS's in
 windows other than panels and flyouts, Windows's Mica). See
-[native UI](ui/windows.md#active-and-inactive-windows) for windows that
+[native UI](ui/windows.md#active-hidden-and-region) for windows that
 show it.
 
 ## Pages that size their window
@@ -622,6 +636,8 @@ environment.
 On Windows, WebView2's own keys come with the inspector: F5 and Ctrl+R reload
 the page (a reload [`OnWillNavigate`](windows.md#pages) is not asked about),
 Ctrl+P prints, Ctrl+F finds and Ctrl+Plus zooms only where the inspector is
-on. Without it, as in production builds, a page has none of them, as on macOS
-and Linux, and only the app's menu items take these keys, such as the View
-menu's (`RoleViewMenu`).
+on, and Ctrl+Plus only in a page that lets the user zoom it
+([`ZoomControl`](windows.md#the-users-zoom)). Without the inspector, as in
+production builds, a page has none of them, as on macOS and Linux, and only
+the app's menu items take these keys, such as the View menu's
+(`RoleViewMenu`).

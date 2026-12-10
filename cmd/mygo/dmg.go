@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -88,11 +89,18 @@ func buildDMG(c *Config, app, dir, goarch string, opts buildOptions) (_ string, 
 		return "", err
 	}
 
-	mnt := filepath.Join(work, "mnt")
-	if err := os.Mkdir(mnt, 0o755); err != nil {
+	// The writable image is mounted under /tmp, as create-dmg does with
+	// -mountrandom /tmp, not next to it: macOS writes a .fseventsd folder
+	// into volumes mounted under /Users, as in a project's build folder,
+	// a moment after they are mounted, after it would be removed, and the
+	// image would keep it (#3070). Not under $TMPDIR, which can be set
+	// to a folder in /Users.
+	mnt, err := os.MkdirTemp("/tmp", "mygo-dmg-")
+	if err != nil {
 		return "", err
 	}
-	disk, err := hdiutilAttach("-readwrite", "-noverify", "-noautoopen", "-nobrowse", "-mountpoint", mnt, rw)
+	defer os.Remove(mnt)
+	disk, err := hdiutilAttachRetrying("-readwrite", "-noverify", "-noautoopen", "-nobrowse", "-mountpoint", mnt, rw)
 	if err != nil {
 		return "", err
 	}
@@ -199,6 +207,11 @@ func hdiutilAttach(args ...string) (string, error) {
 	cmd.Stderr = &errOut
 	out, err := cmd.Output()
 	if err != nil {
+		// A disk it attached with no volume mounted is detached, so that
+		// none is left behind and a retry starts as the first did.
+		if disk, derr := attachedDisk(string(out)); derr == nil {
+			_ = exec.Command("hdiutil", "detach", "-force", disk).Run()
+		}
 		return "", fmt.Errorf("hdiutil attach %s: %v\n%s", strings.Join(args, " "), err, strings.TrimSpace(errOut.String()))
 	}
 	disk, err := attachedDisk(string(out))
@@ -206,6 +219,37 @@ func hdiutilAttach(args ...string) (string, error) {
 		return "", fmt.Errorf("hdiutil attach %s: %v\n%s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return disk, nil
+}
+
+// hdiutilAttachRetrying attaches a disk image as hdiutilAttach does, again
+// while it fails as hdiutilRetrying retries, or with "no mountable file
+// systems", which hdiutil now and then says of the image it has just
+// created on GitHub's macOS runners, and attaches on a second try.
+func hdiutilAttachRetrying(args ...string) (string, error) {
+	return attachRetryingWith(hdiutilAttach, time.Sleep, args...)
+}
+
+func attachRetryingWith(attach func(...string) (string, error), sleep func(time.Duration), args ...string) (string, error) {
+	var first, err error
+	for i := range 5 {
+		var disk string
+		if disk, err = attach(args...); err == nil {
+			return disk, nil
+		}
+		if first == nil {
+			first = err
+		}
+		if !hdiutilBusy(err) && !strings.Contains(err.Error(), "no mountable file systems") {
+			break
+		}
+		if i < 4 {
+			sleep(time.Duration(2<<i) * time.Second)
+		}
+	}
+	if err != first {
+		return "", fmt.Errorf("%w\nfirst attempt: %v", err, first)
+	}
+	return "", err
 }
 
 // attachedDisk returns the first device that "hdiutil attach" prints.
@@ -250,6 +294,29 @@ func hdiutilBusy(err error) bool {
 	return strings.Contains(err.Error(), "Resource busy")
 }
 
+// Require the domain and code in the same error record, with a complete code.
+var stapleNetworkLost = regexp.MustCompile(`\bError Domain=NSURLErrorDomain[ \t]+Code=-1005(?:[^0-9A-Za-z_.+-]|$)`)
+
+// stapleRetrying retries only a lost connection while retrieving Apple's ticket.
+func stapleRetrying(path string) error {
+	return stapleRetryingWith(path, command, time.Sleep)
+}
+
+func stapleRetryingWith(path string, run func(string, ...string) error, sleep func(time.Duration)) error {
+	var err error
+	for i := range 5 {
+		err = run("xcrun", "stapler", "staple", path)
+		if err == nil {
+			return nil
+		}
+		if i == 4 || !stapleNetworkLost.MatchString(err.Error()) {
+			return err
+		}
+		sleep(time.Duration(2<<i) * time.Second)
+	}
+	return err
+}
+
 // setFinderFlags sets the Finder flags of a file or folder, which are
 // stored at offset 8 of its com.apple.FinderInfo attribute.
 func setFinderFlags(path string, flags uint16) error {
@@ -264,7 +331,7 @@ func notarize(n *Notarize, dmg string) error {
 	if err := submitNotary(n, dmg, filepath.Base(dmg)); err != nil {
 		return err
 	}
-	return command("xcrun", "stapler", "staple", dmg)
+	return stapleRetrying(dmg)
 }
 
 // notarizeApp notarizes an app bundle and staples the ticket to it. The
@@ -283,7 +350,7 @@ func notarizeApp(n *Notarize, app string) error {
 	if err := submitNotary(n, zip, filepath.Base(app)); err != nil {
 		return err
 	}
-	return command("xcrun", "stapler", "staple", app)
+	return stapleRetrying(app)
 }
 
 // submitNotary submits file to Apple's notary service, as what it names,

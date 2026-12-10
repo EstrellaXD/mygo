@@ -3,7 +3,6 @@
 package unsupported
 
 import (
-	"errors"
 	"runtime"
 	"time"
 
@@ -17,7 +16,7 @@ type Backend struct{}
 // New returns the unsupported backend.
 func New() *Backend { return &Backend{} }
 
-var errUnsupported = errors.New("mygo: " + runtime.GOOS + "/" + runtime.GOARCH + " is not supported yet")
+var errUnsupported = platform.Unsupported("mygo: " + runtime.GOOS + "/" + runtime.GOARCH + " is not supported yet")
 
 func (*Backend) Name() string                                        { return "unsupported" }
 func (*Backend) Init(platform.AppHandler, platform.AppOptions) error { return errUnsupported }
@@ -46,7 +45,7 @@ func (*Backend) Secrets() platform.Secrets                                  { re
 func (*Backend) NewTray(string, platform.TrayHandler) (platform.Tray, error) {
 	return nil, errUnsupported
 }
-func (*Backend) RegisterHotkey(int, string, string) error { return errUnsupported }
+func (*Backend) RegisterHotkey(int, string, platform.HotkeyOptions) error { return errUnsupported }
 func (*Backend) UnregisterHotkey(int)                     {}
 func (*Backend) NotificationsSupported() bool             { return false }
 func (*Backend) WebViewAvailable() bool                   { return false }

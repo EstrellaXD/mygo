@@ -24,6 +24,8 @@ type diffPrepared struct {
 	nOld     int
 	nNew     int
 	editable bool // which shows the line after a final newline (shownLines)
+	// unaligned lays the sides out each as high as its own lines.
+	unaligned bool
 }
 
 // diffGap is a run of unchanged lines between hunks, from the old line
@@ -52,7 +54,8 @@ func (d *DiffState) prepare() {
 	viewB := &edB.view
 	key := diffPrepared{version: d.model.version, expandV: d.expandV, layout: d.Layout, context: d.context(), anns: annotationsKey(d.Annotations),
 		wrapsA: viewA.heights.wraps.version, wrapsB: viewB.heights.wraps.version, lh: viewB.lineHeight, wrap: d.Wrap,
-		expAll: d.ExpandUnchanged, inline: d.Inline, nOld: viewA.text.LineCount(), nNew: viewB.text.LineCount(), editable: d.Editable}
+		expAll: d.ExpandUnchanged, inline: d.Inline, nOld: viewA.text.LineCount(), nNew: viewB.text.LineCount(), editable: d.Editable,
+		unaligned: d.unaligned()}
 	if d.prepared == key {
 		return
 	}
@@ -69,7 +72,7 @@ func (d *DiffState) prepare() {
 		key.wrapsA, key.wrapsB = viewA.heights.wraps.version, viewB.heights.wraps.version
 	}
 	d.prepared = key
-	nA, nB := d.shownLines(viewA.text), d.shownLines(viewB.text)
+	nA, nB := d.shownLines(viewA.text, true), d.shownLines(viewB.text, false)
 	gaps := d.gaps(nA, nB)
 	d.gapList = gaps
 	lh := viewB.lineHeight
@@ -148,11 +151,7 @@ func (d *DiffState) prepare() {
 				}
 				tops = append(tops, top)
 				b := block{kind: blockDeleted, height: height, from: h.A0, to: h.A1, hunk: hi}
-				if h.B0 < viewB.text.LineCount() {
-					b.line = h.B0
-				} else {
-					b.line, b.below = viewB.text.LineCount()-1, true
-				}
+				b.line, b.below = deletedAt(h.B0, nB)
 				blkB = append(blkB, b)
 			}
 			d.deletedTops[hi] = tops
@@ -175,12 +174,13 @@ func (d *DiffState) prepare() {
 	// the higher side's line and annotations there, fillers where a side
 	// has no line.
 	type side struct {
-		v    *view
-		blks *[]block
-		ann  map[int]float32
-		n    int
+		v     *view
+		blks  *[]block
+		ann   map[int]float32
+		n     int
+		shown int
 	}
-	sides := [2]side{{viewA, &blkA, anns[DiffOld], viewA.text.LineCount()}, {viewB, &blkB, anns[DiffNew], viewB.text.LineCount()}}
+	sides := [2]side{{viewA, &blkA, anns[DiffOld], viewA.text.LineCount(), nA}, {viewB, &blkB, anns[DiffNew], viewB.text.LineCount(), nB}}
 	emitAnn := func(s side, line int, extra float32) {
 		if extra > 0 && line >= 0 {
 			*s.blks = append(*s.blks, block{kind: blockSpacer, line: line, below: true, height: extra})
@@ -224,6 +224,19 @@ func (d *DiffState) prepare() {
 		unchanged(prevA, prevB, h.A0-prevA)
 		prevA, prevB = h.A1, h.B1
 		nA, nB := h.A1-h.A0, h.B1-h.B0
+		if d.unaligned() {
+			// Each side keeps its own lines and the room of their
+			// annotations, with no filler across from the other's: the
+			// band between the sides joins them (paintBridge).
+			for s, n0 := range [2]int{h.A0, h.B0} {
+				for i := range [2]int{nA, nB}[s] {
+					if a := sides[s].ann[n0+i]; a > 0 {
+						*sides[s].blks = append(*sides[s].blks, block{kind: blockAnnotation, line: n0 + i, below: true, height: a, id: n0 + i})
+					}
+				}
+			}
+			continue
+		}
 		off := 0
 		if nA > 0 && nB > 0 && nA != nB {
 			off = d.model.wordsOf(hi, d.Inline).offset
@@ -286,7 +299,11 @@ func (d *DiffState) prepare() {
 			switch {
 			case lastLine[s] >= 0:
 				b.line, b.below = lastLine[s], true
-			case pos < sd.n && !(s == 0 && nA == 0 && pos == sd.n-1 && sides[0].v.text.Len() == 0):
+			case sd.shown == 0:
+				// An empty text, which shows no line: above its hidden
+				// one, so that the side ends where the other does.
+				b.line = 0
+			case pos < sd.n && !(s == 0 && nA == 0 && pos == sd.n-1 && d.noLines(sides[0].v.text, true)):
 				b.line = pos
 			default:
 				b.line, b.below = max(0, sd.n-1), true
@@ -318,6 +335,10 @@ func sticky(blks []block) []block {
 // keep a version of theirs (hideV), for what follows only them, as the
 // diff's find does.
 func (d *DiffState) setSide(i int, hide []lineSpan, blks []block) {
+	// Canonicalize once per preparation, so heights can compare values
+	// without sorting again. Preserve same-place separators, annotations
+	// and late blocks in their original order.
+	slices.SortStableFunc(blks, compareBlockPosition)
 	s := &d.sides[i]
 	if !slices.Equal(s.hide, hide) {
 		s.hide, s.hideV = hide, s.hideV+1
@@ -356,14 +377,53 @@ func (v *view) wrapLineNow(i int) {
 // shownLines returns how many lines of a side's text the diff shows. A
 // diff that cannot be edited ends at the text's final newline, as git
 // diff does, leaving out the empty line the editor starts after it,
-// which its lines, compared with their line feeds, do not count. An
-// editable one shows it, as there is where typing adds a line.
-func (d *DiffState) shownLines(text rope.Text) int {
+// which its lines, compared with their line feeds, do not count, and
+// shows none of a text with no lines (noLines), as of a file added or
+// deleted, whose editor keeps that one line. An editable one shows it, as
+// there is where typing adds a line.
+func (d *DiffState) shownLines(text rope.Text, old bool) int {
 	n := text.LineCount()
-	if d.Editable || n < 2 || text.LineStart(n-1) != text.Len() {
+	switch {
+	case d.Editable:
+		return n
+	case d.noLines(text, old):
+		return 0
+	case n < 2 || text.LineStart(n-1) != text.Len():
 		return n
 	}
 	return n - 1
+}
+
+// noLines reports whether the text of the old side or the new has no
+// lines: it is empty, and not a patch's text of one empty line. Texts
+// edited since SetPatch, which compares them anew, count as any.
+func (d *DiffState) noLines(text rope.Text, old bool) bool {
+	pt := d.partial
+	switch {
+	case text.Len() > 0:
+		return false
+	case pt == nil || pt.old.Version() != pt.oldVer || pt.new.Version() != pt.newVer:
+		return true
+	case old:
+		return !pt.oldBlank
+	}
+	return !pt.newBlank
+}
+
+// deletedAt returns where a unified view puts a change's deleted lines,
+// whose first new line is b0, in a new text showing n lines: above b0.
+// Lines deleted after the last line shown, as from the end of a text with
+// a final newline, whose empty line after it is hidden, go under that
+// last line; those of a file deleted, whose empty text shows none, above
+// its hidden line.
+func deletedAt(b0, n int) (line int, below bool) {
+	switch {
+	case b0 < n:
+		return b0, false
+	case n == 0:
+		return 0, false
+	}
+	return n - 1, true
 }
 
 // markEnds marks the last line of each side whose text does not end

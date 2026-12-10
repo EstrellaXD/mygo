@@ -5,11 +5,13 @@ package d3d11
 import (
 	"errors"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/gpu/gputest"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // newRendererFor makes a renderer drawing s into a window of its own.
@@ -111,6 +113,7 @@ func TestRemovedDeviceIsMadeAgain(t *testing.T) {
 	r1 := newRendererFor(t, s1)
 	r2 := newRendererFor(t, s2)
 	old := r1.dev
+	oldDevice, oldContext := old.device, old.ctx
 	defer func(f func(*sharedDevice) bool) { deviceRemoved = f }(deviceRemoved)
 	deviceRemoved = func(d *sharedDevice) bool { return d == old }
 
@@ -121,7 +124,7 @@ func TestRemovedDeviceIsMadeAgain(t *testing.T) {
 	r1.Release()
 	r1 = newRendererFor(t, s1)
 	defer r1.Release()
-	if r1.dev == old {
+	if r1.dev == old || r1.device == oldDevice || r1.ctx == oldContext {
 		t.Fatal("a renderer made after the device was removed draws on it")
 	}
 	if old.refs != 1 || old.device == 0 {
@@ -157,17 +160,17 @@ func TestRemovedDeviceIsMadeAgain(t *testing.T) {
 func TestDeviceOnWARPGivesWayToTheGPU(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	defer func(f func() (uintptr, uintptr, error)) { newDeviceOnGPU = f }(newDeviceOnGPU)
+	makeDevice, makeOnGPU := newDevice, newDeviceOnGPU
+	defer func() { newDevice, newDeviceOnGPU = makeDevice, makeOnGPU }()
+	newDevice = device.AcquireWARP
+	newDeviceOnGPU = func() (*device.Lease, error) { return nil, errors.New("no GPU") }
 	s := gputest.Scene()
 	r1 := newRendererFor(t, s)
 	defer func() { r1.Release() }()
-	if r1.dev.warp {
-		t.Skip("no GPU: the device is WARP's")
+	if !r1.dev.warp {
+		t.Fatal("renderer did not use the WARP device")
 	}
-	// It stands for a device made with WARP.
-	r1.dev.warp = true
 
-	newDeviceOnGPU = func() (uintptr, uintptr, error) { return 0, 0, errors.New("no GPU") }
 	r2 := newRendererFor(t, s)
 	if r2.dev != r1.dev {
 		r2.Release()
@@ -175,11 +178,19 @@ func TestDeviceOnWARPGivesWayToTheGPU(t *testing.T) {
 	}
 	r2.Release()
 
-	newDeviceOnGPU = device.NewOnGPU
+	compositor, err := device.AcquireOnGPU()
+	if err != nil {
+		t.Skip("no hardware GPU:", err)
+	}
+	defer compositor.Release()
+	newDeviceOnGPU = makeOnGPU
 	r2 = newRendererFor(t, s)
 	defer r2.Release()
 	if r2.dev == r1.dev || r2.dev.warp {
 		t.Fatal("a renderer made once the GPU can make a device draws with WARP")
+	}
+	if r2.device != compositor.Device || r2.ctx != compositor.Context {
+		t.Fatal("the renderer did not join the hardware device the compositor holds")
 	}
 	drawAndCompare(t, "d3d11 back on the GPU", r2, s)
 	if err := r1.Render(s); !errors.Is(err, errDeviceReplaced) {
@@ -189,5 +200,163 @@ func TestDeviceOnWARPGivesWayToTheGPU(t *testing.T) {
 	r1 = newRendererFor(t, s)
 	if r1.dev != r2.dev {
 		t.Fatal("a renderer made again after drawing with WARP does not share the device on the GPU")
+	}
+}
+
+// A renderer with unchanged content must leave a device retired by the
+// compositor even when it would otherwise skip presenting a frame.
+func TestRendererLeavesDeviceRetiredByCompositor(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	compositor, err := device.AcquireOnGPU()
+	if err != nil {
+		t.Skip("no hardware GPU:", err)
+	}
+	defer compositor.Release()
+	s := gputest.Scene()
+	old := newRendererFor(t, s)
+	defer old.Release()
+	if old.device != compositor.Device || old.ctx != compositor.Context {
+		t.Fatal("renderer and compositor did not share their hardware device")
+	}
+	if err := old.Render(s); err != nil {
+		t.Fatal(err)
+	}
+	compositor.Invalidate()
+	next, err := device.AcquireOnGPU()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Release()
+	if err := old.Render(s); !errors.Is(err, errDeviceReplaced) {
+		t.Fatalf("frame on the retired device: %v, want %v", err, errDeviceReplaced)
+	}
+	old.Release()
+	compositor.Release()
+	r := newRendererFor(t, s)
+	defer r.Release()
+	if r.device != next.Device || r.ctx != next.Context {
+		t.Fatal("releasing the old device displaced the replacement")
+	}
+	drawAndCompare(t, "d3d11 after compositor recovery", r, s)
+}
+
+// TestPrepareMakesTheDevice checks that Prepare makes the device off the
+// main thread where none is (#2688), tells once it is, and that the next
+// renderer draws on it, holding it in Prepare's place, so that it goes with
+// the last renderer as before; and that Prepare reports a device made.
+func TestPrepareMakesTheDevice(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	devices.Lock()
+	none := devices.current == nil
+	devices.Unlock()
+	if !none {
+		t.Skip("a renderer holds the device")
+	}
+	done := make(chan struct{})
+	if Prepare(func() { close(done) }) {
+		t.Fatal("Prepare reported a device made where none is")
+	}
+	wait.For(t, "the device Prepare makes", done)
+	devices.Lock()
+	d := devices.current
+	devices.Unlock()
+	if d == nil {
+		t.Skip("no Direct3D 11 device")
+	}
+	if !Prepare(nil) {
+		t.Fatal("Prepare did not report the device it made")
+	}
+	s := gputest.Scene()
+	r := newRendererFor(t, s)
+	if r.dev != d || d.refs != 1 {
+		r.Release()
+		t.Fatalf("the renderer made next draws on another device, or it counts %d holders", d.refs)
+	}
+	drawAndCompare(t, "d3d11 on the device Prepare made", r, s)
+	if !Prepare(nil) {
+		t.Error("Prepare did not report the device a renderer holds")
+	}
+	r.Release()
+	devices.Lock()
+	defer devices.Unlock()
+	if devices.current != nil || d.device != 0 {
+		t.Error("the device Prepare made outlived the last renderer")
+	}
+}
+
+// TestRendererWaitsForPrepare checks that a renderer made while Prepare
+// is making the device, as the first of a window shown through
+// DirectComposition is, waits for that device and takes it, rather than
+// make another at the same time (#3162).
+func TestRendererWaitsForPrepare(t *testing.T) {
+	devices.Lock()
+	none := devices.current == nil
+	devices.Unlock()
+	if !none {
+		t.Skip("a renderer holds the device")
+	}
+	makeDevice, awaiting := newDevice, awaitingPrepared
+	defer func() { newDevice, awaitingPrepared = makeDevice, awaiting }()
+	preparing, second, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	newDevice = func() (*device.Lease, error) {
+		switch calls.Add(1) {
+		case 1:
+			close(preparing)
+			<-release
+		case 2:
+			close(second)
+		}
+		return makeDevice()
+	}
+	waiting := make(chan struct{})
+	awaitingPrepared = func() { close(waiting) }
+
+	prepared := make(chan struct{})
+	if Prepare(func() { close(prepared) }) {
+		t.Fatal("Prepare reported a device made where none is")
+	}
+	wait.For(t, "Prepare to make the device", preparing)
+	type result struct {
+		d   *sharedDevice
+		err error
+	}
+	acquired := make(chan result, 1)
+	go func() {
+		d, err := acquireDevice() // as a renderer made now would
+		acquired <- result{d, err}
+	}()
+	select {
+	case <-waiting:
+		close(release)
+	case <-second:
+		close(release)
+		if res := <-acquired; res.d != nil {
+			releaseDevice(res.d)
+		}
+		t.Fatal("a renderer made while Prepare makes the device makes another")
+	}
+	res := wait.For(t, "the device", acquired)
+	wait.For(t, "Prepare to tell", prepared)
+	if res.err != nil {
+		t.Skip("no Direct3D 11:", res.err)
+	}
+	d := res.d
+	devices.Lock()
+	current := devices.current
+	devices.Unlock()
+	if n := calls.Load(); n != 1 {
+		t.Errorf("the device was made %d times, want once", n)
+	}
+	if d != current || d.refs != 1 {
+		t.Errorf("the renderer holds another device than Prepare's, or it counts %d holders", d.refs)
+	}
+	releaseDevice(d)
+	devices.Lock()
+	defer devices.Unlock()
+	if devices.current != nil || d.device != 0 {
+		t.Error("the device Prepare made outlived the last renderer")
 	}
 }

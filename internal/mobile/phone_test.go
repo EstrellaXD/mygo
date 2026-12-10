@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/internal/mobile/wire"
@@ -88,6 +89,18 @@ func surfaceWindow(t *testing.T, b *Backend, h *fakeHost) (*window, *surfaceEven
 		w.width, w.height = 400, 800
 	})
 	return w, wh
+}
+
+// settle waits until the main thread has handled the events the host sent,
+// as onMain does not: what it runs may come before them. They are handled in
+// order, so the answer to one more, of no window, comes after them.
+func settle(h *fakeHost) {
+	h.onUI(func() {
+		deliver(encodeEvent(func(wr *wire.Writer) {
+			wr.Uvarint(wire.EventAccessibilityTree)
+			wr.Int(0)
+		}), true)
+	})
 }
 
 // The keyboard edits the document through its client, by UTF-16 offsets, and
@@ -191,7 +204,7 @@ func TestNoFramesInBackground(t *testing.T) {
 				wr.Int(w.id)
 			}), true)
 		})
-		onMain(b, func() {})
+		settle(h)
 	}
 	bg := func(on bool) {
 		h.onUI(func() {
@@ -229,7 +242,7 @@ func TestRefreshesArePaced(t *testing.T) {
 			wr.Int(w.id)
 		}), true)
 	})
-	onMain(b, func() {})
+	settle(h)
 	onMain(b, func() { w.s.FrameNow() })
 	wh.mu.Lock()
 	defer wh.mu.Unlock()
@@ -327,6 +340,59 @@ func TestHeldViews(t *testing.T) {
 	}
 }
 
+// ScrollToContainer reaches the host on CreateWindow for embedded web views.
+func TestHeldWebViewScrollToContainer(t *testing.T) {
+	b, h := startBackend(t)
+	w, _ := surfaceWindow(t, b, h)
+	var mu sync.Mutex
+	var got []bool
+	h.mu.Lock()
+	h.answer = func(op uint64, r *wire.Reader) []byte {
+		if op == wire.CallCreateWindow {
+			_ = r.Int()     // ID
+			_ = r.Bool()    // Surface
+			_ = r.Bool()    // OwnScene
+			_ = r.Int()     // Background
+			_ = r.Bool()    // HasBackground
+			_ = r.Strings() // Schemes
+			_ = r.Strings() // Scripts
+			_ = r.Strings() // ScriptFlags
+			_ = r.String()  // UserAgent
+			_ = r.String()  // UserAgentSuffix
+			_ = r.Bool()    // Inspectable
+			_ = r.Bool()    // Autoplay
+			_ = r.Bool()    // SwipeNavigation
+			_ = r.Bool()    // PinchZoom
+			_ = r.Bool()    // NoBackgroundThrottling
+			stc := r.Bool() // ScrollToContainer
+			parent := r.Int()
+			if parent == w.id {
+				mu.Lock()
+				got = append(got, stc)
+				mu.Unlock()
+			}
+		}
+		return nil
+	}
+	h.mu.Unlock()
+
+	for _, on := range []bool{true, false} {
+		onMain(b, func() {
+			v, err := w.s.NewWebView(&platform.WindowOptions{ScrollToContainer: on}, &winHandler{})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			v.Close()
+		})
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("CreateWindow.ScrollToContainer = %v, want [true false]", got)
+	}
+}
+
 // Four fingers open the inspector where developer tools are on, and do nothing
 // in a release, whose apps may take them.
 func TestFourFingers(t *testing.T) {
@@ -389,5 +455,135 @@ func TestFrameRateReachesHost(t *testing.T) {
 	wait.Until(t, "the host to hear of both rates", func() bool { return len(got()) == 2 })
 	if r := got(); r[0] != 30 || r[1] != 0 {
 		t.Errorf("rates %v, want [30 0]", r)
+	}
+}
+
+// On Android the content makes its EGL surface anew as the native surface
+// changes size, as the screen rotates (#2219), but not as the display's
+// refresh rate changes; on iOS a resize renews nothing.
+func TestResizeRenewsSurface(t *testing.T) {
+	for _, android := range []bool{true, false} {
+		was := renewsOnResize
+		renewsOnResize = android
+		b, h := startBackend(t)
+		w, wh := surfaceWindow(t, b, h)
+		onMain(b, func() { w.s.handle = 0 })
+		changed := func(handle int, width, height, refresh float64) {
+			h.onUI(func() {
+				deliver(encodeEvent(func(wr *wire.Writer) {
+					wr.Uvarint(wire.EventSurfaceChanged)
+					wr.Int(w.id)
+					wr.Int(handle)
+					wr.Float(width)
+					wr.Float(height)
+					wr.Float(2)
+					wr.Float(refresh)
+				}), true)
+			})
+			settle(h)
+		}
+		changed(7, 400, 800, 60)
+		changed(7, 400, 800, 120)
+		if n := wh.kinds(platform.SurfaceRenew); n != 0 {
+			t.Fatalf("android %v: %d renewals of a surface made, its rate changed", android, n)
+		}
+		changed(7, 800, 400, 120)
+		want := 0
+		if android {
+			want = 1
+		}
+		if n := wh.kinds(platform.SurfaceRenew); n != want {
+			t.Fatalf("android %v: %d renewals after a rotation, want %d", android, n, want)
+		}
+		renewsOnResize = was
+	}
+}
+
+// A change of light or dark that came while the app was in the background
+// with no window to hear it, as the app's own choice in a process Android
+// started without one (an always-on VPN), is told as the app comes back.
+func TestThemeChangedInBackground(t *testing.T) {
+	b, h, a := startBackendApp(t)
+	var dark atomic.Bool
+	h.answer = func(op uint64, r *wire.Reader) []byte {
+		if op != wire.CallTheme {
+			return nil
+		}
+		var w wire.Writer
+		w.Bool(dark.Load())
+		w.Int(0)
+		w.Bool(false)
+		w.Bool(false)
+		w.Bool(false)
+		w.Float(1)
+		return w.Buf
+	}
+	bg := func(on bool) {
+		h.onUI(func() {
+			deliver(encodeEvent(func(wr *wire.Writer) {
+				wr.Uvarint(wire.EventBackground)
+				wr.Bool(on)
+			}), true)
+		})
+		settle(h)
+	}
+	bg(true)
+	dark.Store(true)
+	bg(false)
+	var isDark bool
+	onMain(b, func() { isDark = b.Theme().IsDark() })
+	if !isDark || a.themes.Load() != 1 {
+		t.Fatalf("dark %v, told %d times", isDark, a.themes.Load())
+	}
+	// Coming back with no change tells nothing.
+	bg(true)
+	bg(false)
+	if n := a.themes.Load(); n != 1 {
+		t.Errorf("told %d times", n)
+	}
+}
+
+// A pen (an Apple Pencil, a stylus) presses, moves and lifts as a pointer
+// of its own, with its pressure, as on the desktop; a mouse stays a mouse.
+func TestPenIsAPen(t *testing.T) {
+	b, h := startBackend(t)
+	w, wh := surfaceWindow(t, b, h)
+	onMain(b, func() {
+		for _, e := range []wire.TouchEvent{
+			{Phase: "down", Kind: "pen", X: 10, Y: 20, Pressure: 0.25, Buttons: 1},
+			{Phase: "move", Kind: "pen", X: 12, Y: 22, Pressure: 0.75, Buttons: 1},
+			{Phase: "up", Kind: "pen", X: 12, Y: 22, Pressure: 0, Buttons: 1},
+			{Phase: "move", Kind: "mouse", X: 30, Y: 40, Pressure: 0.5},
+		} {
+			e.ID, e.Pointer = w.id, 1
+			w.s.touch(&e)
+		}
+	})
+	wh.mu.Lock()
+	defer wh.mu.Unlock()
+	var got []platform.SurfaceEvent
+	for _, e := range wh.events {
+		switch e.Kind {
+		case platform.PointerDown, platform.PointerMove, platform.PointerUp:
+			got = append(got, e)
+		}
+	}
+	want := []struct {
+		kind     platform.SurfaceEventKind
+		pointer  platform.PointerKind
+		pressure float64
+	}{
+		{platform.PointerDown, platform.PointerPen, 0.25},
+		{platform.PointerMove, platform.PointerPen, 0.75},
+		{platform.PointerUp, platform.PointerPen, 0},
+		{platform.PointerMove, platform.PointerMouse, 0},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d pointer events, want %d: %+v", len(got), len(want), got)
+	}
+	for i, e := range got {
+		if w := want[i]; e.Kind != w.kind || e.Pointer != w.pointer || e.Pressure != w.pressure {
+			t.Errorf("event %d: %v %v %v, want %v %v %v", i, e.Kind, e.Pointer, e.Pressure, w.kind, w.pointer, w.pressure)
+		}
 	}
 }

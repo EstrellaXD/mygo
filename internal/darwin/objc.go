@@ -109,7 +109,6 @@ func load() {
 		libCF = mustDlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
 		libCG = mustDlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
 		libAppKit = mustDlopen("/System/Library/Frameworks/AppKit.framework/AppKit")
-		libWebKit = mustDlopen("/System/Library/Frameworks/WebKit.framework/WebKit")
 		libCarbon = mustDlopen("/System/Library/Frameworks/Carbon.framework/Carbon")
 		libCoreServices = mustDlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices")
 		// Optional frameworks, loaded so their classes are registered.
@@ -152,6 +151,7 @@ func load() {
 		purego.RegisterFunc(&msgSize, msgSendAddr)
 		purego.RegisterFunc(&msgSetSize, msgSendAddr)
 		purego.RegisterFunc(&msgSuperSetSize, msgSendSuperAddr)
+		purego.RegisterFunc(&msgSuperFloat, msgSendSuperAddr)
 		purego.RegisterFunc(&msgSuperPoint, msgSendSuperAddr)
 		purego.RegisterFunc(&msgPoint, msgSendAddr)
 		purego.RegisterFunc(&msgSetPoint, msgSendAddr)
@@ -213,6 +213,9 @@ func class(name string) id {
 	if ok {
 		return c
 	}
+	if webKitClass(name) {
+		openWebKit()
+	}
 	c = id(objc.GetClass(name))
 	if c == 0 {
 		panic("mygo: Objective-C class " + name + " not found")
@@ -224,7 +227,15 @@ func class(name string) id {
 }
 
 // hasClass reports whether a class exists (for APIs of newer macOS versions).
-func hasClass(name string) bool { return objc.GetClass(name) != 0 }
+func hasClass(name string) bool {
+	if webKitClass(name) {
+		if !webViewBuilt {
+			return false
+		}
+		openWebKit()
+	}
+	return objc.GetClass(name) != 0
+}
 
 // send sends a message whose arguments are integers or pointers. Go
 // pointers converted in the call, as in uintptr(unsafe.Pointer(&x)), are

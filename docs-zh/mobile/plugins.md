@@ -24,7 +24,7 @@
 | `maps` | 原生 UI 中带标注的地图：MapKit，以及使用 OpenStreetMap 瓦片的 osmdroid，不需要密钥 |
 | `location` | 设备所在的位置，以及持续跟踪位置，通过 Core Location 和 LocationManager |
 | `imagepicker` | 系统的照片和视频选择器，不需要权限，以及它的拍照界面 |
-| `camera` | 原生 UI 中的实时预览，以及拍照：AVCaptureSession 和 CameraX |
+| `camera` | 原生 UI 中的实时预览、拍照，以及识别看到的二维码：AVCaptureSession 和 CameraX，Android 上用 ZXing |
 | `videoplayer` | 原生 UI 中的视频：AVPlayer 和 MediaPlayer |
 | `biometrics` | 面容 ID、触控 ID、指纹、设备密码 |
 | `sensors` | 加速度计、陀螺仪和磁力计 |
@@ -130,6 +130,33 @@ class TorchPlugin : MyGoPlugin {
 ### C 代码
 
 C 通过原生模块进入手机：模块的 Kotlin 用 CMake 构建 C（在它的 `build.gradle.kts` 中用 `externalNativeBuild`），使用 NDK，并为应用所构建的 ABI 构建；它的 Swift 包可以带 C target，或以二进制 framework 引入一个库。SQLite 插件的模块用 SQLite 的 amalgamation 同时做了这两件事，并用哈希固定版本：`plugins/sqlite/internal/sqlitecore`。
+
+### 链接进 Go 的 C
+
+应用的 Go 代码用 cgo 链接的 C 库（而不是由原生模块封装的库）在 Android 上可能需要 JVM，例如一个媒体库：它把自己的线程附加到 JVM，并调用 Android 的音频类。`mygo.JavaVM` 返回进程的 `JavaVM*`，`mygo.AndroidContext` 返回应用 `Context` 的 JNI 全局引用，在进程的整个生命周期内都有效。在其他平台上两者都是 0；在应用的 `main` 运行之前（例如在 `init` 函数中）也可能是 0：请在 `main` 中或之后调用它们。
+
+```go
+//go:build android
+
+package media
+
+/*
+#include <stdint.h>
+#include <jni.h>
+#include "media.h"
+
+static void start(uintptr_t vm, uintptr_t context) {
+	media_init((JavaVM *)vm, (jobject)context);
+}
+*/
+import "C"
+
+import "github.com/egoist/mygo"
+
+func Start() { C.start(C.uintptr_t(mygo.JavaVM()), C.uintptr_t(mygo.AndroidContext())) }
+```
+
+这两个值是给 C 用的：Go 只负责传递，从不解引用。`JNIEnv` 只属于一个线程，所以 C 的线程调用 JNI 之前，要先用 VM 的 `AttachCurrentThread` 取得自己的 `JNIEnv`（已附加的线程用 `GetEnv`），并在线程结束前分离。goroutine 会在线程之间移动：`JNIEnv` 只在一次 C 调用之内保留，或者在 C 使用它期间把 goroutine 锁定在它的线程上（`runtime.LockOSThread`）。`Context` 的引用归 MyGo 所有：不要删除它。在这样的线程上，`FindClass` 能找到系统的类（例如音频类），但找不到应用的类。
 
 ### 原生视图
 

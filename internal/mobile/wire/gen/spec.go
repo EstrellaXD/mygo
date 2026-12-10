@@ -1,7 +1,7 @@
 package main
 
 // field is a field of a message: its name, in Go's form, and its type:
-// int, float, bool, string, bytes or strings.
+// int, float, bool, string, bytes, strings, floats or bools.
 type field struct{ name, typ string }
 
 // msg is a message. A call goes from Go to the host, which runs it on the
@@ -44,7 +44,8 @@ var calls = []msg{
 			f("ID", "int"), f("Surface", "bool"), f("OwnScene", "bool"), f("Background", "int"), f("HasBackground", "bool"),
 			f("Schemes", "strings"), f("Scripts", "strings"), f("ScriptFlags", "strings"),
 			f("UserAgent", "string"), f("UserAgentSuffix", "string"), f("Inspectable", "bool"),
-			f("Autoplay", "bool"), f("SwipeNavigation", "bool"), f("PinchZoom", "bool"),
+			f("Autoplay", "bool"), f("SwipeNavigation", "bool"), f("PinchZoom", "bool"), f("NoBackgroundThrottling", "bool"),
+			f("ScrollToContainer", "bool"),
 			f("Parent", "int"), f("ViewType", "string"), f("ViewArgs", "string"),
 		},
 		reply: []field{f("Error", "string"), f("Layer", "int")}},
@@ -64,10 +65,10 @@ var calls = []msg{
 	{name: "SetTabBadge", args: []field{f("ID", "int"), f("Index", "int"), f("Badge", "string")}},
 	{name: "CloseTabs", args: []field{f("ID", "int")}},
 	{name: "PushWindow", doc: "shows Child over Parent in Parent's stack, under a bar with its Title and a back button",
-		args: []field{f("Parent", "int"), f("Child", "int"), f("Title", "string"), f("Animated", "bool")}},
+		args: []field{f("Parent", "int"), f("Child", "int"), f("Title", "string"), f("Animated", "bool"), f("HideTabs", "bool")}},
 	{name: "PopWindow", args: []field{f("ID", "int"), f("Animated", "bool")}},
-	{name: "SetStack", doc: "a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming",
-		wait: true, args: []field{f("ID", "int"), f("Titles", "strings"), f("Keys", "strings")}},
+	{name: "SetStack", doc: "a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming",
+		wait: true, args: []field{f("ID", "int"), f("Titles", "strings"), f("Keys", "strings"), f("HideTabs", "bools")}},
 	{name: "StackShown", doc: "the surface shows the page of the stack's last screen, after SetStack or StackPopped", args: []field{f("ID", "int")}},
 
 	{name: "LoadURL", args: []field{f("ID", "int"), f("URL", "string")}},
@@ -110,7 +111,7 @@ var calls = []msg{
 
 	{name: "Notify", doc: "a local notification; NotifyDone answers once the system has it",
 		args: []field{f("Req", "int"), f("NotificationID", "string"), f("Title", "string"), f("Subtitle", "string"),
-			f("Body", "string"), f("Group", "string"), f("Silent", "bool")}},
+			f("Body", "string"), f("Group", "string"), f("Silent", "bool"), f("Level", "int")}},
 	{name: "RemoveNotification", args: []field{f("NotificationID", "string")}},
 	{name: "RemoveAllNotifications"},
 	{name: "KeepAwake", doc: "keeps the screen on while the app shows", args: []field{f("On", "bool")}},
@@ -153,6 +154,7 @@ var calls = []msg{
 	{name: "Announce", args: []field{f("Text", "string")}},
 	{name: "ShowMenu", doc: "the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll); TextCommand answers",
 		args: []field{f("ID", "int"), f("X", "float"), f("Y", "float"), f("Actions", "strings")}},
+	{name: "HideMenu", doc: "takes the edit menu of ShowMenu away", args: []field{f("ID", "int")}},
 	{name: "SetBackAvailable", doc: "whether the content takes the system's back", args: []field{f("ID", "int"), f("On", "bool")}},
 	{name: "ShowMagnifier", doc: "the system's magnifier of what is at a point", args: []field{f("ID", "int"), f("X", "float"), f("Y", "float")}},
 	{name: "HideMagnifier", args: []field{f("ID", "int")}},
@@ -168,14 +170,29 @@ var calls = []msg{
 		args: []field{f("Family", "string"), f("Size", "float"), f("Weight", "int"), f("Italic", "bool"), f("NoKern", "bool"),
 			f("Text", "string"), f("RTL", "bool")},
 		reply: []field{f("Advances", "floats")}},
-	{name: "DrawText", doc: "draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color", wait: true,
+	{name: "MeasureTextRun", doc: "how wide Text's UTF-16 units [Start, End) are laid out within the whole of Text, right to left if RTL, as a TextView measures a span (getRunAdvance)", wait: true,
+		args: []field{f("Family", "string"), f("Size", "float"), f("Weight", "int"), f("Italic", "bool"), f("NoKern", "bool"),
+			f("Text", "string"), f("Start", "int"), f("End", "int"), f("RTL", "bool")},
+		reply: []field{f("Width", "float")}},
+	{name: "DrawText", doc: "draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color. When End > 0, only its UTF-16 units [Start, End), laid out within the whole, right to left if RTL (drawTextRun), from the pen at their left", wait: true,
 		args: []field{f("Family", "string"), f("Size", "float"), f("Weight", "int"), f("Italic", "bool"), f("Text", "string"),
-			f("Scale", "float"), f("DX", "float")},
+			f("Scale", "float"), f("DX", "float"), f("Start", "int"), f("End", "int"), f("RTL", "bool")},
 		reply: []field{f("Left", "int"), f("Top", "int"), f("Width", "int"), f("Height", "int"), f("Color", "bool"), f("Pixels", "bytes")}},
 	{name: "RegisterFont", doc: "adds a font file under Family, or its own family when empty", wait: true,
 		args: []field{f("Data", "bytes"), f("Family", "string")}, reply: []field{f("Family", "string"), f("Error", "string")}},
 	{name: "SetFrameRate", doc: "how many Frames a second come from now on while they follow each other, a whole fraction of the display's rate, or 0 for the display's own (platform.FrameRateSurface)",
 		args: []field{f("ID", "int"), f("FPS", "float")}},
+	{name: "SetTabTitle", doc: "a tab's title, which the bar shows", args: []field{f("ID", "int"), f("Index", "int"), f("Title", "string")}},
+	{name: "PresentSheet", doc: "shows Child modally over Parent as a native sheet, resting at Detents (fractions in (0, 1], opening at Detents[0])",
+		args: []field{f("Parent", "int"), f("Child", "int"), f("Detents", "floats"),
+			f("NoGrabber", "bool"), f("NoDismiss", "bool"), f("CornerRadius", "float"), f("UndimmedUpTo", "float"),
+			f("Animated", "bool")}},
+	{name: "DismissSheet", doc: "takes a window presented as a native sheet away; SheetDismissed answers",
+		args: []field{f("ID", "int"), f("Animated", "bool")}},
+	{name: "SetSheetDetent", doc: "moves a presented sheet to Detents[Index]",
+		args: []field{f("ID", "int"), f("Index", "int"), f("Animated", "bool")}},
+	{name: "SetTitleScroll", doc: "updates the host navigation bar's scroll offset for large title collapse",
+		args: []field{f("ID", "int"), f("Y", "float")}},
 }
 
 // events go from the host to Go.
@@ -271,4 +288,10 @@ var events = []msg{
 		args: []field{f("ID", "int")}, reply: []field{f("Nodes", "bytes")}},
 	{name: "AccessibilityAction", doc: `an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollForward", …`, wait: true,
 		args: []field{f("ID", "int"), f("Node", "int"), f("Action", "string")}, reply: []field{f("Handled", "bool")}},
+	{name: "SheetDismissed", doc: "the sheet left the screen: dragged away, tapped outside, back, or DismissSheet",
+		args: []field{f("ID", "int")}},
+	{name: "SheetDetent", doc: "the user moved a sheet to Detents[Index]",
+		args: []field{f("ID", "int"), f("Index", "int")}},
+	{name: "ScrollsAt", doc: "whether the content of window ID takes a vertical finger drag at (X, Y) in direction DY (> 0 down, < 0 up)", wait: true,
+		args: []field{f("ID", "int"), f("X", "float"), f("Y", "float"), f("DY", "float")}, reply: []field{f("Taken", "bool")}},
 }

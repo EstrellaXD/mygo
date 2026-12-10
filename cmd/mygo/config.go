@@ -206,13 +206,24 @@ type MacOS struct {
 	// in place of the one rendered from icon, for an icon drawn per size.
 	Icon string `json:"icon"`
 	// MinimumSystemVersion is the oldest macOS version supported (default
-	// "12.0").
+	// "13.0", the oldest Go's programs run on).
 	MinimumSystemVersion string `json:"minimumSystemVersion"`
 	// SigningIdentity signs the app and the disk image, e.g.
 	// "Developer ID Application: Jane Doe (TEAMID)". The default "-" signs
 	// ad hoc: the app runs on the Mac that built it, but Gatekeeper blocks
 	// it on others.
 	SigningIdentity string `json:"signingIdentity"`
+	// SignCommand signs the app bundle instead of codesign, with %1
+	// standing for its path, on any system, e.g. with rcodesign on Linux:
+	//   "scripts/sign-macos.sh %1"
+	// `mygo build` runs it where it would run codesign, once the bundle
+	// holds everything, provisioning profile included, and before the disk
+	// image and the update files take it; a failing command fails the
+	// build. It signs the whole bundle, the code among its resources
+	// included, with the entitlements it chooses, and may notarize and
+	// staple it. SigningIdentity still signs the disk image, which only
+	// macOS makes, and `mygo dev` still signs with codesign.
+	SignCommand string `json:"signCommand"`
 	// Entitlements is a plist of entitlements to sign the app with.
 	Entitlements string `json:"entitlements"`
 	// ProvisioningProfile is embedded as Contents/embedded.provisionprofile
@@ -232,14 +243,42 @@ type MacOS struct {
 	InfoPlist map[string]any `json:"infoPlist"`
 	// DMGTitle is the volume name of the disk image (default: name).
 	DMGTitle string `json:"dmgTitle"`
+	// Formats lists what mygo build packages the app in besides its
+	// bundle: "dmg", a disk image to drag it from, and "pkg", an installer
+	// package that installs it in /Applications, which the Mac App Store
+	// takes and device management services install (default: "dmg").
+	Formats []string `json:"formats"`
+	// InstallerIdentity signs the installer package: "Developer ID
+	// Installer: …" outside the Mac App Store, "3rd Party Mac Developer
+	// Installer: …" for it. Without one the package is unsigned.
+	InstallerIdentity string `json:"installerIdentity"`
 	// Notarize submits the app, then the disk image holding it, to Apple's
 	// notary service and staples the tickets to both. It needs a Developer
 	// ID signing identity.
 	Notarize *Notarize `json:"notarize"`
+	// Extensions are app extensions built apart, as a share extension built
+	// with Xcode, which the app carries in Contents/PlugIns, each signed
+	// with the app's identity before the app, keeping its entitlements.
+	// mygo dev leaves them out.
+	Extensions []MacOSExtension `json:"extensions"`
+}
+
+// MacOSExtension is a prebuilt app extension of the macOS app.
+type MacOSExtension struct {
+	// Path is the .appex, signed with its own entitlements, which hold the
+	// App Sandbox: macOS loads an app extension only in it. Its identifier
+	// starts with the app's and a dot, as com.example.app.share.
+	Path string `json:"path"`
 }
 
 // IOS configures the iOS app (mygo build -platform ios, ios/simulator).
 type IOS struct {
+	// Identifier is the iOS app's bundle identifier, in place of the
+	// identifier (default: the identifier): for an app whose bundle
+	// identifier was settled before, as one moving to MyGo that must update
+	// the app it replaces. iOS builds and their development app
+	// ("<identifier>.dev") use it; the other platforms the identifier.
+	Identifier string `json:"identifier"`
 	// MinimumSystemVersion is the oldest iOS version supported (default
 	// "17.0").
 	MinimumSystemVersion string `json:"minimumSystemVersion"`
@@ -251,7 +290,9 @@ type IOS struct {
 	// best fits the identifier and the distribution).
 	ProvisioningProfile string `json:"provisioningProfile"`
 	// Distribution is what the build is for: "app-store" (default, and
-	// TestFlight), "ad-hoc", "development" or "enterprise".
+	// TestFlight), "ad-hoc", "development" or "enterprise"; or "unsigned",
+	// an .ipa with no signature or profile, which needs neither, signed
+	// later, as a sideloading tool signs it.
 	Distribution string `json:"distribution"`
 	// MultipleWindows lets WindowOptions.OwnScene open windows of the system's
 	// own on iPad, beside each other (default: the app has one).
@@ -310,6 +351,12 @@ type IOSLaunchScreen struct {
 
 // Android configures the Android app (mygo build -platform android).
 type Android struct {
+	// Identifier is the Android app's package, in place of the identifier
+	// (default: the identifier): for an app whose package was settled
+	// before, as one moving to MyGo that must update the app it replaces.
+	// Android builds, their development app ("<identifier>.dev") and
+	// Google Play's uploads use it; the other platforms the identifier.
+	Identifier string `json:"identifier"`
 	// MinSdk is the oldest Android API level supported (default 26,
 	// Android 8.0).
 	MinSdk int `json:"minSdk"`
@@ -329,7 +376,8 @@ type Android struct {
 	// AppLinks are the hosts of the app's https deep links, verified by
 	// Android (android:autoVerify), which reach mygo.App.OnOpenURL: each
 	// serves /.well-known/assetlinks.json naming the app. "*.example.com"
-	// takes its subdomains.
+	// takes its subdomains; "example.com/s" only that path, leaving the
+	// host's other pages to the browser.
 	AppLinks []string `json:"appLinks"`
 	// AdaptiveIcon is the launcher icon of Android 8.0 and later, which the
 	// launcher masks and moves. Without it, launchers show icon as it is.
@@ -337,12 +385,38 @@ type Android struct {
 	// Splash is the color of the screen the system shows while the app
 	// starts, as "#102030" (default: the theme's).
 	Splash string `json:"splash"`
+	// SplashDark is Splash's color while the system is in dark mode
+	// (default: Splash).
+	SplashDark string `json:"splashDark"`
+	// HideSplashIcon shows the splash of Android 12 and later without the
+	// app's icon, which it has by default: its color alone, as an iOS launch
+	// screen without an image, for an app whose first screen shows its own
+	// logo.
+	HideSplashIcon bool `json:"hideSplashIcon"`
 	// ExtractNativeLibs has the installer extract the app's native
 	// libraries to nativeLibraryDir, the one place an app may exec its own
 	// files from: for an executable that ships as lib<name>.so in a native
 	// module's jniLibs. By default they stay in the APK, uncompressed, and
 	// are loaded from it.
 	ExtractNativeLibs bool `json:"extractNativeLibs"`
+	// ABIs are those the app is built for, as "arm64", "arm" or "amd64"
+	// (or "arm64-v8a", "armeabi-v7a", "x86_64"): for an app whose native
+	// modules ship prebuilt libraries for some only, such as an executable
+	// it runs. The APK then carries no library of another ABI. Default:
+	// all three.
+	ABIs []string `json:"abis"`
+	// V1Signing signs the APK with the JAR signature (v1) as well as the
+	// newer schemes. Android does not need it from 7.0, so the build leaves
+	// it out from minSdk 24, but some phones' installers still refuse an
+	// APK without it.
+	V1Signing bool `json:"v1Signing"`
+	// LauncherAlias is the fully qualified name of the launcher's entry,
+	// for an app moving to MyGo from one whose launcher activity had
+	// another: launchers keep home-screen icons and pinned shortcuts by
+	// that name, and drop them when it vanishes. The entry is then an
+	// activity-alias of MyGoActivity under this name, and MyGoActivity
+	// itself has none, so the launcher shows one icon.
+	LauncherAlias string `json:"launcherAlias"`
 }
 
 // AndroidAdaptiveIcon is an icon of two layers.
@@ -391,10 +465,20 @@ func loadConfig(root string) (*Config, error) {
 
 // readConfig returns the configuration of the project in root as JSON, and
 // the file it comes from: mygo.json, or mygo.config.ts, which a JavaScript
-// runtime evaluates. Without either it returns nothing.
+// runtime evaluates. Without either it returns nothing. A configuration
+// that cannot be looked at is not one that is not there: carrying on would
+// build an app the project did not configure, so the failure is said.
 func readConfig(root string) (data []byte, file string, err error) {
 	jsonFile, tsFile := filepath.Join(root, jsonConfig), filepath.Join(root, tsConfig)
-	switch hasJSON, hasTS := fileExists(jsonFile), fileExists(tsFile); {
+	_, jsonErr := os.Stat(jsonFile)
+	if jsonErr != nil && !os.IsNotExist(jsonErr) {
+		return nil, jsonFile, fmt.Errorf("looking for a configuration: %w", jsonErr)
+	}
+	_, tsErr := os.Stat(tsFile)
+	if tsErr != nil && !os.IsNotExist(tsErr) {
+		return nil, tsFile, fmt.Errorf("looking for a configuration: %w", tsErr)
+	}
+	switch hasJSON, hasTS := jsonErr == nil, tsErr == nil; {
 	case hasJSON && hasTS:
 		return nil, "", fmt.Errorf("%s configures the project too; keep one of them", jsonConfig)
 	case hasTS:
@@ -407,7 +491,31 @@ func readConfig(root string) (data []byte, file string, err error) {
 	return nil, "", nil
 }
 
+// setVersion makes v the app's version, in place of mygo.json's (mygo build
+// -version): a release's tag, whose prefix is dropped, updates.tagPrefix or
+// else a leading v.
+func (c *Config) setVersion(v string) error {
+	v = strings.TrimSpace(v)
+	prefix := "v"
+	if c.Updates != nil && c.Updates.TagPrefix != "" {
+		prefix = c.Updates.TagPrefix
+	}
+	v = strings.TrimPrefix(v, prefix)
+	if v == "" || strings.ContainsFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' || r == '\\' }) {
+		return fmt.Errorf("-version %q is not a version", v)
+	}
+	c.Version = v
+	return c.validate()
+}
+
+// minMacOS is the oldest macOS Go's programs run on: Go 1.27's linker marks
+// them for macOS 13 and later, which older systems refuse to launch.
+const minMacOS = "13.0"
+
 func (c *Config) validate() error {
+	if v := c.MacOS.MinimumSystemVersion; v != "" && olderMacOS(v, minMacOS) {
+		return fmt.Errorf("macos.minimumSystemVersion: %s is older than macOS %s, the oldest the app's Go program runs on", v, minMacOS)
+	}
 	if n := c.MacOS.Notarize; n != nil && n.KeychainProfile == "" {
 		return errors.New("macos.notarize needs a keychainProfile (see xcrun notarytool store-credentials)")
 	}
@@ -439,6 +547,17 @@ func (c *Config) validate() error {
 			return fmt.Errorf("macos.helperEntitlements maps the path of code among the resources to a property list of entitlements, not %q to %q", name, file)
 		}
 	}
+	extensions := map[string]bool{}
+	for i, e := range c.MacOS.Extensions {
+		if !strings.HasSuffix(strings.TrimRight(e.Path, `/\`), ".appex") {
+			return fmt.Errorf("macos.extensions[%d].path: %q is not an app extension, as build/ShareExtension.appex", i, e.Path)
+		}
+		name := filepath.Base(e.Path)
+		if extensions[name] {
+			return fmt.Errorf("macos.extensions[%d].path: another extension is %s, which Contents/PlugIns holds one of", i, name)
+		}
+		extensions[name] = true
+	}
 	if c.Windows.Certificate != "" && c.Windows.SignCommand != "" {
 		return errors.New("windows.certificate and windows.signCommand exclude each other")
 	}
@@ -450,6 +569,16 @@ func (c *Config) validate() error {
 			return fmt.Errorf("windows.installDirName %q is the name of the app's folder, which %w", n, err)
 		}
 	}
+	if id := c.Windows.PackageIdentity; id != nil {
+		if strings.TrimSpace(id.Name) == "" || strings.TrimSpace(id.Publisher) == "" || strings.TrimSpace(id.ApplicationID) == "" {
+			return errors.New("windows.packageIdentity needs name, publisher and applicationId")
+		}
+		for _, v := range []string{id.Name, id.Publisher, id.ApplicationID} {
+			if strings.ContainsFunc(v, unicode.IsControl) {
+				return fmt.Errorf("windows.packageIdentity %q cannot hold control characters", v)
+			}
+		}
+	}
 	if c.Slug != "" && !slugRe.MatchString(c.Slug) {
 		return fmt.Errorf("slug %q is not a slug (lower-case letters and digits, with single hyphens between them)", c.Slug)
 	}
@@ -459,6 +588,11 @@ func (c *Config) validate() error {
 		}
 		if slices.Contains(c.Linux.Command[:i], cmd) {
 			return fmt.Errorf("linux.command names %q twice", cmd)
+		}
+	}
+	for _, f := range c.MacOS.Formats {
+		if !slices.Contains(macOSFormats, f) {
+			return fmt.Errorf("macos.formats %q is not a macOS package format, which are %s", f, strings.Join(macOSFormats, ", "))
 		}
 	}
 	for _, f := range c.Linux.Formats {
@@ -545,9 +679,10 @@ func (c *Config) validateMobile() error {
 		}
 		names[name] = true
 	}
-	for _, h := range c.Android.AppLinks {
-		if !hostRe.MatchString(h) {
-			return fmt.Errorf("android.appLinks: %q is not a host, as example.com or *.example.com, without https://", h)
+	for _, l := range c.Android.AppLinks {
+		h, path, ok := strings.Cut(l, "/")
+		if !hostRe.MatchString(h) || ok && !appLinkPathRe.MatchString(path) {
+			return fmt.Errorf("android.appLinks: %q is not a host, as example.com or *.example.com, or a host and a path, as example.com/s, without https://", l)
 		}
 	}
 	if a := c.Android.AdaptiveIcon; a != nil {
@@ -558,9 +693,31 @@ func (c *Config) validateMobile() error {
 			return fmt.Errorf("android.adaptiveIcon.background: %w", err)
 		}
 	}
+	if id := c.IOS.Identifier; id != "" && !bundleIDRe.MatchString(id) {
+		return fmt.Errorf("ios.identifier: %q is not a bundle identifier, as com.example.app (two or more names of letters, digits and -)", id)
+	}
+	if id := c.Android.Identifier; id != "" && !packageRe.MatchString(id) {
+		return fmt.Errorf("android.identifier: %q is not a package, as com.example.app (two or more names of letters, digits and _, each starting with a letter)", id)
+	}
+	if a := c.Android.LauncherAlias; a != "" && !packageRe.MatchString(a) {
+		return fmt.Errorf("android.launcherAlias: %q is not a fully qualified class name, as com.example.app.MainActivity", a)
+	}
 	if c.Android.Splash != "" {
 		if _, err := parseHexColor(c.Android.Splash); err != nil {
 			return fmt.Errorf("android.splash: %w", err)
+		}
+	}
+	if c.Android.SplashDark != "" {
+		if c.Android.Splash == "" {
+			return errors.New("android.splashDark needs android.splash")
+		}
+		if _, err := parseHexColor(c.Android.SplashDark); err != nil {
+			return fmt.Errorf("android.splashDark: %w", err)
+		}
+	}
+	for _, a := range c.Android.ABIs {
+		if androidABI(a) == "" {
+			return fmt.Errorf("android.abis: %q is not an ABI, as arm64, arm or amd64", a)
 		}
 	}
 	return nil
@@ -592,7 +749,36 @@ var (
 	slugRe   = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	schemeRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*$`)
 	extRe    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_+-]*$`)
+	// packageRe matches an Android package, as Android's build takes it.
+	packageRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$`)
+	// appLinkPathRe matches the path of an app link after its host's
+	// slash, as s or open/app.
+	appLinkPathRe = regexp.MustCompile(`^[a-zA-Z0-9._~-]+(/[a-zA-Z0-9._~-]+)*$`)
+	// bundleIDRe matches a bundle identifier, as App Store Connect takes it.
+	bundleIDRe = regexp.MustCompile(`^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$`)
 )
+
+// forAndroid is the configuration of the Android app: its identifier is
+// android.identifier, when it is set.
+func (c *Config) forAndroid() *Config {
+	if c.Android.Identifier == "" {
+		return c
+	}
+	d := *c
+	d.Identifier = c.Android.Identifier
+	return &d
+}
+
+// forIOS is the configuration of the iOS app: its identifier is
+// ios.identifier, when it is set.
+func (c *Config) forIOS() *Config {
+	if c.IOS.Identifier == "" {
+		return c
+	}
+	d := *c
+	d.Identifier = c.IOS.Identifier
+	return &d
+}
 
 func (c *Config) applyDefaults() {
 	if c.Name == "" {
@@ -618,7 +804,7 @@ func (c *Config) applyDefaults() {
 		c.Icon = filepath.Join(resourcesDir, "icon.png")
 	}
 	if c.MacOS.MinimumSystemVersion == "" {
-		c.MacOS.MinimumSystemVersion = "12.0"
+		c.MacOS.MinimumSystemVersion = minMacOS
 	}
 	if c.MacOS.SigningIdentity == "" {
 		c.MacOS.SigningIdentity = "-"
@@ -816,4 +1002,23 @@ func (c *Config) devIcon() string {
 		return ""
 	}
 	return dev
+}
+
+// olderMacOS reports whether the macOS version a, as "12.0" or "13", is
+// older than b.
+func olderMacOS(a, b string) bool {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range max(len(as), len(bs)) {
+		var x, y int
+		if i < len(as) {
+			x, _ = strconv.Atoi(as[i])
+		}
+		if i < len(bs) {
+			y, _ = strconv.Atoi(bs[i])
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
 }

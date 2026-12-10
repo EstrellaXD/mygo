@@ -642,7 +642,11 @@ add kotlin` says.
 **C on Android.** A Kotlin module may bring C, or C++, which its
 `build.gradle.kts` builds with CMake (`externalNativeBuild`); the app's
 build gives it the NDK and the ABIs that Go builds for, and the Kotlin
-loads it with `System.loadLibrary`. The SQLite plugin's module,
+loads it with `System.loadLibrary`. It must link for 16 KB pages, which
+Android 15 and later devices may have: the app's build asks the NDK's
+CMake for that (`ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES`), which NDK r27 and
+later do, and for older NDKs the module's `CMakeLists.txt` adds
+`target_link_options(<library> PRIVATE "-Wl,-z,max-page-size=16384")`. The SQLite plugin's module,
 `plugins/sqlite/internal/sqlitecore`, does so: its Kotlin calls SQLite's
 amalgamation, which its CMake downloads, pinned by its SHA-256, and its
 Swift links the same SQLite as a binary framework.
@@ -842,19 +846,21 @@ type app struct {
 	win     *mygo.Window
 	player  media.Player
 	timeSub io.Closer
-	now     time.Duration
+	now     *ui.Signal[time.Duration]
 }
 
-func (a *app) view(c *ui.Context) {
+var caption = s.Of(s.Position(s.Absolute), s.Left(24), s.Bottom(24))
+
+func (a *app) view() {
 	// What the view paints after the native view, its children first,
 	// shows over it.
-	ui.NativeView(c, a.player).Fill().Children(func() {
-		ui.Text(c, captionAt(a.now)).Absolute().Left(24).Bottom(24)
+	ui.NativeView(a.player).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Text(func() string { return captionAt(a.now.Get()) }).Style(caption)
 	})
 }
 
-// After making the player:
-a.timeSub = a.player.OnTime(func(t time.Duration) { a.now = t; a.win.Invalidate() })
+// After making the player (OnTime calls back on the main thread):
+a.timeSub = a.player.OnTime(func(t time.Duration) { a.now.Set(t) })
 ```
 
 A native view is a box of native UI like a web view: it has no size of its
@@ -864,13 +870,13 @@ popovers and dialogs draw on top of the video. MyGo places the `NSView`
 under the frame of native UI, sizes and clips it: don't move, resize or
 remove it yourself. It receives the mouse, and the keyboard when it has
 the focus, as the first responder, and joins the window's accessibility
-tree, as any `NSView`. A view the window's view does not build hides and
+tree, as any `NSView`. A view whose element is not in the window hides and
 keeps its state.
 
 A view runs on the main thread, as AppKit wants, with no
 `//mygo:mainthread`. Make it once the app runs, in `App.WhenReady` or
-later; it is closed and released there too. Its callbacks run on the main thread too; call the
-window's `Invalidate` from them to show what changed.
+later; it is closed and released there too. Its callbacks run on the main thread too; set the
+signals the window's view shows from them to show what changed.
 
 ### Windows and anchors
 
@@ -902,10 +908,10 @@ ready for AppKit's `relativeTo:of:` arguments:
 ```
 
 ```go
-btn := ui.Button(c, "Share")
-if btn.Clicked() {
+btn := ui.Button("Share")
+btn.OnClick(func() {
 	a.sharing.Share(a.win, btn.Bounds(), []string{path})
-}
+})
 ```
 
 A `native.View` parameter, such as a view of another module, arrives as
@@ -1021,14 +1027,14 @@ func attach(tex: NativeTexture) -> any Closer {
 tex := native.NewTexture()
 sub := a.frames.Attach(tex)
 
-func (a *app) view(c *ui.Context) {
-	ui.Image(c, tex).Fill().Radius(12)
+func (a *app) view() {
+	ui.Image(tex).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(12))
 }
 ```
 
-The window shows what Swift presents in its next frame, without the app
-calling `Invalidate`. Native UI holds the surface it shows, and those
-frames on the GPU may still read, in use (`IOSurfaceIncrementUseCount`):
+The window shows what Swift presents in its next frame, painting the
+Images showing the texture again and nothing else. Native UI holds the
+surface it shows, and those frames on the GPU may still read, in use (`IOSurfaceIncrementUseCount`):
 a pool of pixel buffers gives a surface to the implementation again only
 once no frame shows it, so draw each frame into a buffer of a pool rather
 than into one again and again. `displayLink`'s callback gets the host
@@ -1070,6 +1076,12 @@ keeps Swift 6's strict checks of concurrency out of the way of
 implementations, whose classes Go calls from its own threads. Dynamic frameworks the package brings,
 such as an XCFramework's, go into the app's `Contents/Frameworks` with it,
 and `mygo build` signs them all with the app's identity.
+Resource bundles, which SwiftPM makes of the resources of the package's
+targets and of the packages it uses (`<package>_<target>.bundle`), go into
+the app's `Contents/Resources`, beside `Contents/Frameworks`, where
+`Bundle.module` finds them, as do libraries that look beside their binary,
+such as MLX for its Metal shaders (`mlx-swift_Cmlx.bundle`). Under `go test`
+and `go run` they go in `.mygo/native/Resources`, beside the builds.
 
 `rust/Cargo.toml` is the crate's, whose `[dependencies]` take crates as
 any crate's do; keep its `crate-type = ["cdylib"]`. `zig/build.zig` builds

@@ -4,8 +4,8 @@
 //
 //	term, err := terminal.New(terminal.Options{})
 //	...
-//	mygo.NewWindow(mygo.WindowOptions{Title: "Terminal", Content: ui.View(func(c ui.Frame) {
-//		terminal.View(c, term).Fill()
+//	mygo.NewWindow(mygo.WindowOptions{Title: "Terminal", Content: ui.View(func() {
+//		terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill)).Focus()
 //	})})
 //
 // It does what terminals do: colors, styles and Unicode (wide characters,
@@ -136,6 +136,9 @@ type Options struct {
 	// NoBlink keeps it from blinking unless a program asks it to.
 	Cursor  CursorStyle
 	NoBlink bool
+	// CursorPainter, when set, paints the cursor in place of the view's
+	// own, as an animated one does (SetCursorPainter changes it).
+	CursorPainter CursorPainter
 	// Scrollback is about how many bytes of output the terminal keeps above
 	// the screen: 10 MB when zero, none when negative.
 	Scrollback int
@@ -240,16 +243,21 @@ type Options struct {
 	// once the search ends, with a zero status. A find bar shows its
 	// "1 of 3" this way.
 	OnSearch func(s SearchStatus)
+	// OnHoverLink runs on the main thread as the link Command (Control
+	// elsewhere) is held over in the view changes, as HoveredLink tells
+	// it: "" once there is none. An app shows a preview of the link with
+	// it, over the view.
+	OnHoverLink func(link string, path bool, at ui.Rect)
 
 	// OpenLink takes what a Command+click (Control+click elsewhere)
 	// opens: a hyperlink (OSC 8), a URL printed as text, or, only with
 	// OpenLink set, a file path printed as text (absolute, ~/, ./ or ../,
-	// one with a slash, or a file name with an extension), as printed, a
-	// :line:col suffix included; a relative one is the program's, as of
-	// Dir. It runs on the main thread and reports whether it opened the
-	// link; a hyperlink or a URL it leaves, or every one when it is nil,
-	// opens with the system (Context.OpenURL), and a path it leaves does
-	// nothing.
+	// one with a slash, a Windows one from its drive, as D:\dev\main.go,
+	// or a file name with an extension), as printed, a :line:col suffix
+	// included; a relative one is the program's, as of Dir. It runs on
+	// the main thread and reports whether it opened the link; a hyperlink
+	// or a URL it leaves, or every one when it is nil, opens with the
+	// system (Context.OpenURL), and a path it leaves does nothing.
 	OpenLink func(link string) bool
 	// OnPaste sees a paste of the clipboard (ActionPaste's keys, a Paste
 	// menu item, a secondary click with RightClickPaste) before the
@@ -518,6 +526,9 @@ type Terminal struct {
 	// shell.
 	quoting quoting
 
+	// painterGen counts the changes of Options.CursorPainter (t.mu).
+	painterGen int
+
 	// mu guards the emulator, which the reader changes and frames read.
 	mu      sync.Mutex
 	term    *vt.Terminal
@@ -526,6 +537,10 @@ type Terminal struct {
 	events  events
 	closed  bool
 	clipOut []string // what programs copied, for the view to write
+
+	// input follows ConPTY's win32-input-mode (DEC private mode 9001),
+	// which keys are sent in while it is on (encodeWin32Key).
+	input win32InputMode
 	// prompt is guarded by mu too; shellDir is immutable after New and removed
 	// once the program exits, including a terminal closed before it starts.
 	prompt   promptTracker
@@ -856,6 +871,9 @@ func (t *Terminal) write(p []byte) {
 			t.prompt.feed(p)
 		}
 		t.resetLeftModes()
+		if runtime.GOOS == "windows" {
+			t.input.track(p)
+		}
 		t.term.Write(p)
 		ev, t.events = t.events, events{}
 		if ev.title {

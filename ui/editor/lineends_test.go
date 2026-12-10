@@ -1,10 +1,13 @@
 package editor
 
 import (
+	"errors"
+	"io"
 	"math/rand/v2"
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -33,6 +36,15 @@ func checkEnds(t *testing.T, b *Buffer) {
 	}
 	if strings.Trim(codes, "ncr") != "" || strings.Contains(b.text.String(), "\r") {
 		t.Fatalf("codes %q, text %q", codes, b.text.String())
+	}
+	kinds := 0
+	for _, c := range "ncr" {
+		if strings.ContainsRune(codes, c) {
+			kinds++
+		}
+	}
+	if b.ends.mixed() != (kinds > 1) {
+		t.Fatalf("mixed %v for codes %q", b.ends.mixed(), codes)
 	}
 }
 
@@ -207,6 +219,100 @@ func TestLineEndsConvert(t *testing.T) {
 	checkEnds(t, b)
 }
 
+// MixedLineEndings tells a text whose line breaks all end alike from one
+// whose breaks mix endings, as edits, SetLineEnding and undo change them.
+func TestLineEndsMixed(t *testing.T) {
+	for _, tc := range []struct {
+		in     string
+		mixed  bool
+		ending string
+	}{
+		{"", false, "\n"},
+		{"one line", false, "\n"},
+		{"a\n", false, "\n"},
+		{"a\nb\nc", false, "\n"},
+		{"a\r\nb\r\nc\r\n", false, "\r\n"},
+		{"a\rb\rc", false, "\r"},
+		{"a\nb\r\nc", true, "\n"},
+		{"a\r\nb\r\nc\n", true, "\r\n"},
+		{"a\nb\rc", true, "\n"},
+		{"a\r\nb\rc", true, "\r\n"},
+		{"a\nb\r\nc\rd", true, "\n"},
+	} {
+		b := NewBuffer(tc.in)
+		if b.MixedLineEndings() != tc.mixed || b.LineEnding() != tc.ending {
+			t.Errorf("%q: mixed %v, ending %q; want %v, %q", tc.in, b.MixedLineEndings(), b.LineEnding(), tc.mixed, tc.ending)
+		}
+		checkEnds(t, b)
+	}
+
+	// Deleting the one \n of a CRLF text leaves it uniform; undo mixes it
+	// again.
+	b := NewBuffer("a\r\nb\nc\r\nd")
+	if !b.MixedLineEndings() {
+		t.Fatal("a text with \\r\\n and \\n is not mixed")
+	}
+	b.Edit(Edit{Start: b.Offset(Pos{1, 0}), End: b.Offset(Pos{2, 0})}) // line b
+	if got := written(t, b); got != "a\r\nc\r\nd" || b.MixedLineEndings() {
+		t.Fatalf("written %q, mixed %v", got, b.MixedLineEndings())
+	}
+	b.Undo()
+	if got := written(t, b); got != "a\r\nb\nc\r\nd" || !b.MixedLineEndings() {
+		t.Fatalf("after undo %q, mixed %v", got, b.MixedLineEndings())
+	}
+	b.Redo()
+	if b.MixedLineEndings() {
+		t.Fatal("mixed after redo")
+	}
+
+	// Breaks pasted in a text with no breaks keep their endings: \r\n
+	// alone leaves it uniform, \n and \r\n make it mixed, and undo
+	// takes them back.
+	b = NewBuffer("ab")
+	b.Edit(Edit{Start: 1, End: 1, Text: "\r\n"})
+	if got := written(t, b); got != "a\r\nb" || b.MixedLineEndings() {
+		t.Fatalf("written %q, mixed %v", got, b.MixedLineEndings())
+	}
+	b = NewBuffer("ab")
+	b.Edit(Edit{Start: 1, End: 1, Text: "1\n2\r\n"})
+	if got := written(t, b); got != "a1\n2\r\nb" || !b.MixedLineEndings() {
+		t.Fatalf("written %q, mixed %v", got, b.MixedLineEndings())
+	}
+	b.Undo()
+	if got := written(t, b); got != "ab" || b.MixedLineEndings() {
+		t.Fatalf("after undo %q, mixed %v", got, b.MixedLineEndings())
+	}
+
+	// Deleting a break joins its line to the next, which keeps the next
+	// one's ending: the last \r\n gone, the text is uniform.
+	b = NewBuffer("a\r\nb\nc")
+	b.Edit(Edit{Start: 1, End: 2}) // a's break: ab ends as b did, \n
+	if got := written(t, b); got != "ab\nc" || b.MixedLineEndings() {
+		t.Fatalf("written %q, mixed %v", got, b.MixedLineEndings())
+	}
+	b.Undo()
+	if !b.MixedLineEndings() {
+		t.Fatal("not mixed after undo")
+	}
+
+	// SetLineEnding makes a mixed text uniform, and lines undo brings back
+	// end with its ending, so the text stays uniform.
+	b = NewBuffer("a\r\nb\nc\rd")
+	b.Edit(Edit{Start: 1, End: 2}) // a's break
+	if !b.MixedLineEndings() {
+		t.Fatal("not mixed")
+	}
+	b.SetLineEnding("\r")
+	if got := written(t, b); got != "ab\rc\rd" || b.MixedLineEndings() || b.LineEnding() != "\r" {
+		t.Fatalf("written %q, mixed %v, ending %q", got, b.MixedLineEndings(), b.LineEnding())
+	}
+	b.Undo()
+	if got := written(t, b); got != "a\rb\rc\rd" || b.MixedLineEndings() {
+		t.Fatalf("after undo %q, mixed %v", got, b.MixedLineEndings())
+	}
+	checkEnds(t, b)
+}
+
 // Random edits, with breaks of every kind, keep an ending for each line,
 // and undo and redo make the texts they were, byte for byte.
 func TestLineEndsUndoRandom(t *testing.T) {
@@ -346,5 +452,138 @@ func TestLineEndsMoveLines(t *testing.T) {
 	}
 	if got := written(t, b); got != "b\nd\r\nc\ra" {
 		t.Fatalf("after redo %q", got)
+	}
+}
+
+func TestWriteToUniformLineEndsAcrossChunks(t *testing.T) {
+	for _, tc := range []struct {
+		name, end string
+	}{
+		{"CRLF", "\r\n"},
+		{"CR", "\r"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A multi-byte rune crosses the nominal chunk boundary.
+			line := strings.Repeat("a", rope.ChunkBytes-2) + "中" + tc.end
+			src := strings.Repeat(line, 3) + "tail🙂"
+			var out strings.Builder
+			n, err := NewBuffer(src).WriteTo(&out)
+			if err != nil || n != int64(len(src)) || out.String() != src {
+				t.Fatalf("WriteTo returned %d bytes, %v; want %d exact bytes", n, err, len(src))
+			}
+		})
+	}
+}
+
+type lineEndWriterFunc func([]byte) (int, error)
+
+func (w lineEndWriterFunc) Write(p []byte) (int, error) { return w(p) }
+
+func TestWriteToUniformLineEndsPartialWrite(t *testing.T) {
+	failure := errors.New("write failed")
+	buf := NewBuffer(strings.Repeat("line\r\n", rope.ChunkBytes))
+	for _, tc := range []struct {
+		name           string
+		writerErr, err error
+	}{
+		{"short write", nil, io.ErrShortWrite},
+		{"write error", failure, failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls, accepted int
+			w := lineEndWriterFunc(func(p []byte) (int, error) {
+				calls++
+				if calls == 1 {
+					accepted = len(p)
+					return len(p), nil
+				}
+				if calls > 2 {
+					t.Fatal("WriteTo continued after a partial write")
+				}
+				accepted += 2
+				return 2, tc.writerErr
+			})
+			if n, err := buf.WriteTo(w); calls != 2 || n != int64(accepted) || !errors.Is(err, tc.err) {
+				t.Errorf("WriteTo = (%d, %v) in %d calls; want (%d, %v) in 2 calls", n, err, calls, accepted, tc.err)
+			}
+		})
+	}
+}
+
+// wantWritten is what a snapshot's WriteTo writes: its lines joined by
+// their endings, worked out from the whole text rather than by chunk.
+func wantWritten(s Snapshot) string {
+	lines := strings.Split(s.t.String(), "\n")
+	codes := s.ends.codes.String()
+	var out strings.Builder
+	for i, line := range lines {
+		out.WriteString(line)
+		if i < len(lines)-1 {
+			c := byte(endLF)
+			if i < len(codes) {
+				c = codes[i]
+			}
+			out.WriteString(ending(c))
+		}
+	}
+	return out.String()
+}
+
+// Saving texts of many chunks writes them byte for byte, with every kind
+// of line ending, with and without a final one, and again after edits,
+// also from other goroutines while the buffer is edited.
+func TestWriteToRandomLarge(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 103))
+	words := []string{"a", "bc", "中文", "🙂", "def ghi", strings.Repeat("x", rope.ChunkBytes-1)}
+	for _, end := range []string{"\n", "\r\n", "\r", "mixed"} {
+		for _, final := range []bool{false, true} {
+			var src strings.Builder
+			for i := range 2000 {
+				for range r.IntN(4) {
+					src.WriteString(words[r.IntN(len(words))])
+				}
+				if i < 1999 || final {
+					e := end
+					if e == "mixed" {
+						e = []string{"\n", "\r\n", "\r"}[r.IntN(3)]
+					}
+					src.WriteString(e)
+				}
+			}
+			b := NewBuffer(src.String())
+			if got := written(t, b); got != src.String() {
+				t.Fatalf("%q, final %v: wrote %d bytes, want the %d read", end, final, len(got), src.Len())
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for range 20 {
+					s := b.Snapshot()
+					var out strings.Builder
+					if n, err := s.WriteTo(&out); err != nil || n != int64(out.Len()) || out.String() != wantWritten(s) {
+						t.Errorf("a snapshot saved from another goroutine wrote %d bytes, %v", n, err)
+						return
+					}
+				}
+			}()
+			for range 20 {
+				at := r.IntN(b.Len() + 1)
+				b.Edit(Edit{Start: at, End: min(b.Len(), at+r.IntN(200)), Text: words[r.IntN(len(words))] + "\n" + words[r.IntN(len(words))]})
+				for range 2 { // saved twice in a row
+					s := b.Snapshot()
+					var out strings.Builder
+					n, err := s.WriteTo(&out)
+					if want := wantWritten(s); err != nil || n != int64(len(want)) || out.String() != want {
+						t.Fatalf("%q, final %v: wrote %d bytes, %v; want %d", end, final, n, err, len(want))
+					}
+				}
+			}
+			<-done
+		}
+	}
+	for _, src := range []string{"", "\r\n", "\r", "\n", "x", "x\r\n", "x\r", "\r\n\r\n", "\r\r"} {
+		if got := written(t, NewBuffer(src)); got != src {
+			t.Errorf("%q written as %q", src, got)
+		}
 	}
 }

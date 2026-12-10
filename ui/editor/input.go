@@ -3,6 +3,7 @@ package editor
 import (
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -17,11 +18,11 @@ type scrollbarDrag struct {
 const scrollbarWidth = 10
 
 // input takes the editor's input as it comes.
-func (ed *editor) input(ev ui.InputEvent) bool {
+func (ed *editor) input(ev InputEvent) bool {
 	// The key after the first of a chord is the chord's, as VS Code's
 	// keybindings resolve chords before an extension's type command.
 	// A key of no name, as the modifier the second key is held with, is not it.
-	chord := ed.chord != nil && ev.Kind == ui.InputKeyDown && ev.Key != ui.KeyUnknown
+	chord := ed.chord != nil && ev.Kind == InputKeyDown && ev.Key != ui.KeyUnknown
 	if !chord && ed.offer(ev) {
 		return true
 	}
@@ -33,7 +34,7 @@ func (ed *editor) input(ev ui.InputEvent) bool {
 // handling: what the app does with an event it leaves, as edit the
 // buffer, would happen twice. State's methods the app calls catch up
 // with the buffer themselves.
-func (ed *editor) offer(ev ui.InputEvent) bool {
+func (ed *editor) offer(ev InputEvent) bool {
 	return ed.o.onInput != nil && ed.o.onInput(ev)
 }
 
@@ -53,29 +54,27 @@ func (ed *editor) retry(fn func() bool) bool {
 	}
 }
 
-func (ed *editor) dispatch(ev ui.InputEvent) bool {
+func (ed *editor) dispatch(ev InputEvent) bool {
 	ed.frameNow = ev.Time
 	switch ev.Kind {
-	case ui.InputKeyDown:
+	case InputKeyDown:
 		return ev.Key != ui.KeyUnknown && ed.key(ev)
-	case ui.InputCommand:
-		cmd := map[string]Command{"copy": Copy, "cut": Cut, "paste": Paste, "pasteAndMatchStyle": Paste, "selectAll": SelectAll,
-			"undo": Undo, "redo": Redo, "delete": Backspace}[ev.Text]
-		if cmd != NoCommand {
+	case InputCommand:
+		if cmd := editCommands[ev.Text]; cmd != NoCommand {
 			ed.run(cmd)
 			return true
 		}
 		return false
-	case ui.InputText:
+	case InputText:
 		if !ed.o.readOnly {
 			ed.insert(ev.Text)
 			return true
 		}
-	case ui.InputPointerDown:
+	case InputPointerDown:
 		return ed.pointerDown(ev)
-	case ui.InputPointerMove:
+	case InputPointerMove:
 		return ed.pointerMove(ev)
-	case ui.InputPointerUp:
+	case InputPointerUp:
 		if ed.gesture.active || ed.scrollbar.active {
 			ed.gesture.active = false
 			ed.scrollbar.active = false
@@ -83,14 +82,43 @@ func (ed *editor) dispatch(ev ui.InputEvent) bool {
 			return true
 		}
 		return false
-	case ui.InputScroll:
+	case InputScroll:
 		return ed.wheel(ev)
 	}
 	return false
 }
 
+// editCommands are the Edit menu's commands the editor takes, by the
+// names the menu bar gives them (platform.SurfaceCommand).
+var editCommands = map[string]Command{"copy": Copy, "cut": Cut, "paste": Paste, "pasteAndMatchStyle": Paste,
+	"selectAll": SelectAll, "undo": Undo, "redo": Redo, "delete": Backspace}
+
+// Command takes the Edit menu's commands while the editor has the focus
+// (ui.Element.TextInputClient): it reports whether the command acts now,
+// for the menu to enable its item, and does it when run is set, as an
+// InputCommand the app's OnInput hears first.
+func (ed *editor) Command(name string, run bool) bool {
+	cmd := editCommands[name]
+	if cmd == NoCommand {
+		return false
+	}
+	if run {
+		return ed.input(InputEvent{Kind: InputCommand, Text: name, Time: ed.c.Now()})
+	}
+	switch cmd {
+	case Cut, Paste:
+		return !ed.o.readOnly
+	case Backspace:
+		return !ed.o.readOnly && slices.ContainsFunc(ed.sels, func(s sel) bool { return !s.empty() })
+	case Undo, Redo:
+		b := ed.buf()
+		return b != nil && !ed.o.readOnly && (cmd == Undo && b.CanUndo() || cmd == Redo && b.CanRedo())
+	}
+	return true // a caret alone copies its line
+}
+
 // key runs the command bound to a key.
-func (ed *editor) key(ev ui.InputEvent) bool {
+func (ed *editor) key(ev InputEvent) bool {
 	km := keymap{app: ed.o.bindings, def: defaultCodeBindings()}
 	mods := ev.Mods
 	chord := ed.chord
@@ -166,7 +194,7 @@ func (ed *editor) regionAt(x, y float32) region {
 	return regionText
 }
 
-func (ed *editor) pointerDown(ev ui.InputEvent) bool {
+func (ed *editor) pointerDown(ev InputEvent) bool {
 	ed.pointer, ed.pointerIn = ui.Point{X: ev.X, Y: ev.Y}, true
 	ed.region = ed.regionAt(ev.X, ev.Y)
 	ed.hover.close()
@@ -209,8 +237,9 @@ func (ed *editor) pointerDown(ev ui.InputEvent) bool {
 	ed.endGroup()
 	ed.wholeWord = false
 	ed.gesture = gesture{active: true, origin: ed.newSel(off, off)}
+	mc := ed.multiCursorMod()
 	switch {
-	case mods&ui.Alt != 0 && mods&ui.Shift != 0 && ev.Clicks == 1:
+	case mods&mc != 0 && mods&ui.Shift != 0 && ev.Clicks == 1:
 		ed.gesture.mode = 3
 		ed.gesture.colStart = ui.Point{X: cx, Y: float32(cy)}
 		ed.columnSelect(cx, cy)
@@ -220,10 +249,10 @@ func (ed *editor) pointerDown(ev ui.InputEvent) bool {
 		ed.setSels([]sel{ed.newSel(off, off)}, revealNone)
 		ed.o.onDefinition(off)
 		return true
-	case mods&ui.Alt != 0:
+	case mods&mc != 0:
 		ed.gesture.add = true
 		ed.gesture.others = slices.Clone(ed.sels)
-		// Alt-clicking a caret takes it away.
+		// Clicking a caret with the multi-cursor modifier takes it away.
 		if ev.Clicks == 1 && len(ed.sels) > 1 {
 			for i, s := range ed.sels {
 				if s.empty() && s.head == off {
@@ -267,6 +296,10 @@ func (ed *editor) textAt(x, y float32) int {
 		return -1
 	}
 	cx, cy := ed.toContent(x, y)
+	// An app's block is over no text.
+	if b, _, ok := ed.blockAt(cy); ok && b.kind == blockApp {
+		return -1
+	}
 	off := ed.offsetAt(cx, cy)
 	if cr, ok := ed.caretRect(off); !ok || float64(cy) > float64(cr.Y+cr.H) ||
 		off == ed.view.text.LineEnd(ed.view.text.LineOf(off)) && cx > cr.X+ed.view.charWidth/2 {
@@ -275,10 +308,24 @@ func (ed *editor) textAt(x, y float32) int {
 	return off
 }
 
+func (ed *editor) multiCursorMod() ui.Modifiers {
+	if ed.o.multiCursorModifier == ui.Cmd {
+		return ui.Cmd
+	}
+	return ui.Alt
+}
+
+func (ed *editor) definitionMod() ui.Modifiers {
+	if ed.o.multiCursorModifier == ui.Cmd {
+		return ui.Alt
+	}
+	return ui.Cmd
+}
+
 // clickGoesToDefinition reports whether a click with mods goes to the
 // definition of the word under it, which the press and the link both ask.
 func (ed *editor) clickGoesToDefinition(mods ui.Modifiers) bool {
-	return mods == ui.Cmd && ed.o.onDefinition != nil && !ed.o.noDefinitionClick
+	return mods == ed.definitionMod() && ed.o.onDefinition != nil && !ed.o.noDefinitionClick
 }
 
 // linkAt returns the word under the pointer that a click with mods would
@@ -369,19 +416,14 @@ func (ed *editor) columnSelect(x float32, y float64) {
 	}
 }
 
-func (ed *editor) pointerMove(ev ui.InputEvent) bool {
+func (ed *editor) pointerMove(ev InputEvent) bool {
 	ed.pointer, ed.pointerIn = ui.Point{X: ev.X, Y: ev.Y}, ev.X >= 0 && ev.Y >= 0 && ev.X < ed.r.W && ev.Y < ed.viewH
 	if ed.scrollbar.active {
 		ed.dragScrollbar(ev)
 		return true
 	}
 	if ed.gesture.active && ev.Button == 0 {
-		cx, cy := ed.toContent(ev.X, ev.Y)
-		if ed.gesture.mode == 3 {
-			ed.columnSelect(cx, cy)
-			return true
-		}
-		ed.extendGesture(ed.offsetAt(cx, cy))
+		ed.dragTo(ed.toContent(ev.X, ev.Y))
 		return true
 	}
 	// Hovering: the region, which the cursor shows, a line's gutter, and
@@ -435,8 +477,13 @@ func (ed *editor) pointerMove(ev ui.InputEvent) bool {
 	return changed
 }
 
-func (ed *editor) wheel(ev ui.InputEvent) bool {
+func (ed *editor) wheel(ev InputEvent) bool {
 	ed.hover.close()
+	// Shift turns the wheel sideways, as it does scroll containers, which
+	// do so only for the input their handlers leave.
+	if ev.Mods&ui.Shift != 0 && ev.DX == 0 {
+		ev.DX, ev.DY = ev.DY, 0
+	}
 	moved := false
 	if ev.DY != 0 && !ed.o.fitContent {
 		before := ed.scrollY
@@ -452,8 +499,7 @@ func (ed *editor) wheel(ev ui.InputEvent) bool {
 		moved = moved || ed.scrollX != before
 	}
 	if moved && ed.gesture.active {
-		cx, cy := ed.toContent(ed.pointer.X, ed.pointer.Y)
-		ed.extendGesture(ed.offsetAt(cx, cy))
+		ed.dragTo(ed.toContent(ed.pointer.X, ed.pointer.Y))
 	}
 	return moved
 }
@@ -507,7 +553,7 @@ func (ed *editor) maxScrollX() float32 {
 }
 
 // scrollbarPress grabs a thumb, or jumps to where the track was pressed.
-func (ed *editor) scrollbarPress(ev ui.InputEvent, horizontal bool) bool {
+func (ed *editor) scrollbarPress(ev InputEvent, horizontal bool) bool {
 	t0, n := ed.bar(horizontal).Thumb()
 	pos := ev.Y
 	if horizontal {
@@ -523,7 +569,7 @@ func (ed *editor) scrollbarPress(ev ui.InputEvent, horizontal bool) bool {
 	return true
 }
 
-func (ed *editor) dragScrollbar(ev ui.InputEvent) {
+func (ed *editor) dragScrollbar(ev InputEvent) {
 	bar := ed.bar(ed.scrollbar.horizontal)
 	if ed.scrollbar.horizontal {
 		ed.scrollX = bar.OffsetAt(ev.X - ed.scrollbar.grab)
@@ -539,7 +585,7 @@ func (ed *editor) dragScrollbar(ev ui.InputEvent) {
 // among editors.
 func (ed *editor) setScrollShared(y float64) {
 	if s := ed.o.sharedScroll; s != nil {
-		s.set(y)
+		s.scroll(y)
 		return
 	}
 	ed.setScroll(y)
@@ -548,17 +594,17 @@ func (ed *editor) setScrollShared(y float64) {
 // bar returns a scroll bar, in the element's coordinates: the vertical
 // one along its right edge, the horizontal one under the text, at the
 // bottom of what shows (hbarY), short of the vertical one's track.
-func (ed *editor) bar(horizontal bool) ui.Scrollbar {
+func (ed *editor) bar(horizontal bool) scrollbar {
 	style := ed.barStyle
 	if horizontal {
-		return ui.Scrollbar{
+		return scrollbar{
 			Box:        ui.Rect{X: ed.textX, W: ed.hTrack(), H: ed.hbarY + style.TrackWidth},
 			Horizontal: true,
 			View:       ed.r.W - ed.textX, Content: ed.contentWidth() + ed.view.charWidth*4, Offset: ed.scrollX,
 			Style: style,
 		}
 	}
-	return ui.Scrollbar{
+	return scrollbar{
 		Box:  ui.Rect{W: ed.r.W, H: ed.viewH},
 		View: ed.viewH, Content: float32(ed.scrollMax()) + ed.viewH, Offset: float32(ed.scrollY),
 		Style: style,
@@ -567,7 +613,7 @@ func (ed *editor) bar(horizontal bool) ui.Scrollbar {
 
 // gutterPress folds at a fold marker, selects lines at a number, or
 // calls OnGutterClick.
-func (ed *editor) gutterPress(ev ui.InputEvent) bool {
+func (ed *editor) gutterPress(ev InputEvent) bool {
 	_, cy := ed.toContent(ev.X, ev.Y)
 	line := ed.view.heights.lineAt(cy)
 	g := ed.view.heights.geometry(line)
@@ -706,10 +752,12 @@ func (ed *editor) targets(r *ui.TextInputRange) []ui.TextInputRange {
 }
 
 func (ed *editor) ReplaceText(r *ui.TextInputRange, s string) {
+	ed.followOptions()
+	defer ed.afterInput()
 	// Text typed at the selection is input; committing a composition, or
 	// replacing other text, as the accents of press and hold replace the
 	// letter before the caret, is the input method's.
-	if !ed.markedActive && ed.atSelection(r) && ed.offer(ui.InputEvent{Kind: ui.InputText, Text: s}) {
+	if !ed.markedActive && ed.atSelection(r) && ed.offer(InputEvent{Kind: InputText, Text: s}) {
 		return
 	}
 	ed.retry(func() bool { ed.replaceText(r, s); return true })
@@ -747,6 +795,8 @@ func (ed *editor) replaceText(r *ui.TextInputRange, s string) {
 }
 
 func (ed *editor) SetMarkedText(r *ui.TextInputRange, s string, selected ui.TextInputRange) {
+	ed.followOptions()
+	defer ed.afterInput()
 	ed.retry(func() bool { ed.setMarkedText(r, s, selected); return true })
 }
 
@@ -758,6 +808,9 @@ func (ed *editor) setMarkedText(r *ui.TextInputRange, s string, selected ui.Text
 	// Selected counts UTF-16 units of s.
 	sa, sz := utf16ByteOffset(s, selected.Start), utf16ByteOffset(s, selected.End)
 	ed.replaceRanges(ts, s, editCompose, sa, sz)
+	if b := ed.buf(); b != nil && s == "" {
+		b.dropCompose(ed)
+	}
 	ed.markedActive = s != ""
 	ed.marked = ed.marked[:0]
 	switch {
@@ -835,6 +888,16 @@ func (ed *editor) UnmarkText() {
 	}
 }
 
+// SetTextSelection moves the selection, as an on-screen keyboard's cursor
+// does (ui.TextInputSelectionSetter): to one selection, leaving what was
+// composed in as it is.
+func (ed *editor) SetTextSelection(r ui.TextInputRange) {
+	ed.sync()
+	ed.UnmarkText()
+	t := &ed.view.text
+	ed.setSels([]sel{ed.newSel(t.FromUTF16(r.Start), t.FromUTF16(r.End))}, revealFit)
+}
+
 func (ed *editor) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
 	ed.sync()
 	t := &ed.view.text
@@ -874,7 +937,17 @@ func (ed *editor) autoscroll() bool {
 	}
 	dy := past(ed.pointer.Y, 0, ed.viewH)
 	before := ed.scrollX
-	if !ed.view.wrap {
+	// As far as the time since the last step goes, in frames of 60 Hz:
+	// the speed is a frame's, however far apart the steps.
+	now := ed.now()
+	frames := float32(1)
+	if !ed.autoAt.IsZero() {
+		frames = max(0, min(float32(now.Sub(ed.autoAt).Seconds()*60), 60))
+	}
+	ed.autoAt = now
+	edgeSpeed := func(d float32) float32 { return edgeSpeed(d) * frames }
+	// A drag of the editor's owner (startDrag) scrolls only up and down.
+	if !ed.view.wrap && ed.gesture.drag == nil {
 		// The vertical scroll bar's column counts as past the right edge, so
 		// that an editor at the screen's edge still scrolls right.
 		if dx := past(ed.pointer.X, ed.textX, ed.r.W-ed.trackWidth()); dx != 0 {
@@ -892,13 +965,30 @@ func (ed *editor) autoscroll() bool {
 	if dy != 0 {
 		ed.setScrollShared(ed.scrollY + float64(edgeSpeed(dy)))
 	}
-	cx, cy := ed.toContent(ed.pointer.X, ed.pointer.Y)
-	if ed.gesture.mode == 3 {
+	ed.dragTo(ed.toContent(ed.pointer.X, ed.pointer.Y))
+	return true
+}
+
+// startDrag has the drag a press begins, until its release, report the
+// points of the content it goes over to drag, in place of selecting
+// text: as the pointer moves, as the view scrolls under it with the wheel,
+// and as it scrolls the view, only up and down, held past its top or
+// bottom. A decor's blockInput calls it for a drag of its own.
+func (ed *editor) startDrag(drag func(cx float32, cy float64)) {
+	ed.gesture = gesture{active: true, drag: drag}
+}
+
+// dragTo extends the gesture to the point (cx, cy) of the content: the
+// owner's drag (startDrag), or the columns or text it selects.
+func (ed *editor) dragTo(cx float32, cy float64) {
+	switch {
+	case ed.gesture.drag != nil:
+		ed.gesture.drag(cx, cy)
+	case ed.gesture.mode == 3:
 		ed.columnSelect(cx, cy)
-	} else {
+	default:
 		ed.extendGesture(ed.offsetAt(cx, cy))
 	}
-	return true
 }
 
 // past returns how far v lies outside [lo, hi]: negative below lo,
@@ -928,4 +1018,10 @@ func abs(f float32) float32 {
 		return -f
 	}
 	return f
+}
+
+// firstRune returns the first rune of s.
+func firstRune(s string) rune {
+	r, _ := utf8.DecodeRuneInString(s)
+	return r
 }

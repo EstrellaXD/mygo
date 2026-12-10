@@ -21,6 +21,9 @@ android {
         versionName = prop("mygoVersionName") ?: "1.0"
         manifestPlaceholders["mygoAppName"] = prop("mygoAppName") ?: "MyGo"
         manifestPlaceholders["mygoIcon"] = prop("mygoIcon") ?: "@android:drawable/sym_def_app_icon"
+        // The ABIs Go was built for: a native module's prebuilt libraries
+        // of another stay out of the APK (android.abis).
+        prop("mygoAbis")?.let { ndk { abiFilters += it.split(',').filter { a -> a.isNotEmpty() } } }
     }
     signingConfigs {
         create("release") {
@@ -31,6 +34,9 @@ android {
                 keyPassword = prop("mygoKeyPassword") ?: prop("mygoKeystorePassword")
             }
         }
+        // android.v1Signing: the JAR signature too, which AGP leaves out
+        // from minSdk 24, with the release key and the debug key alike.
+        if (prop("mygoV1Signing") == "true") configureEach { enableV1Signing = true }
     }
     buildTypes {
         release {
@@ -39,6 +45,9 @@ android {
             // Go's libraries are stripped; its stack traces need no symbols.
             ndk { debugSymbolLevel = "NONE" }
             signingConfig = if (prop("mygoKeystore") != null) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+            // mygo build -debug: run-as and a debugger reach the app, signed
+            // as a release, so that it can update one installed.
+            isDebuggable = prop("mygoDebuggable") == "true"
         }
     }
     sourceSets {

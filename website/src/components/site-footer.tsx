@@ -24,8 +24,14 @@ export function SiteFooter() {
         <Link to="/{-$lang}/showcase" params={lp} className="hover:text-foreground">
           {t("Showcase")}
         </Link>
+        <Link to="/{-$lang}/blog" params={lp} className="hover:text-foreground">
+          {t("Blog")}
+        </Link>
         <Link to="/{-$lang}/sponsors" params={lp} className="hover:text-foreground">
           {t("Sponsors")}
+        </Link>
+        <Link to="/{-$lang}/contributors" params={lp} className="hover:text-foreground">
+          {t("Contributors")}
         </Link>
         <a href={`${site.repo}/releases`} className="hover:text-foreground">
           {t("Releases")}

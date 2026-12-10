@@ -425,7 +425,9 @@ type docBase struct {
 	// changes counts the changes of the content; savedAt is the change
 	// the file has, backedUp the one the recovery copy has (0: none).
 	changes, savedAt, backedUp uint64
-	edited                     bool
+	// backedUpPath is the file the recovery copy is of.
+	backedUpPath string
+	edited       bool
 	// stamp is the file as the document last read or wrote it.
 	stamp                       fileStamp
 	readOnly, conflict, deleted bool
@@ -603,11 +605,10 @@ func (b *docBase) SaveAnyway() error {
 
 // Revert reads the document's file again, discarding the unsaved changes.
 func (b *docBase) Revert() error {
-	path := b.Path()
-	if path == "" {
+	if b.Path() == "" {
 		return errors.New("mygo: an untitled document has no file to revert to")
 	}
-	return b.reload(path)
+	return b.reload()
 }
 
 // Rename renames the document's file to name, in its folder, as File >

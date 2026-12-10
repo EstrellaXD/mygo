@@ -22,7 +22,7 @@ go tool mygo build   # in a project of native UI
 mygo build -platform darwin/universal,windows/amd64,windows/arm64,linux/amd64,linux/arm64
 ```
 
-`darwin/universal` 把 arm64 与 amd64 合到一个应用里。MyGo 不需要 cgo，所以任何机器都能为每个平台编译。有些步骤需要目标平台的工具，在其他系统上会跳过并给出提示：macOS 应用只在 macOS 上签名并放进磁盘映像；Windows 安装程序在其他系统上则只在安装了 [NSIS](#安装程序) 时制作。
+`darwin/universal` 把 arm64 与 amd64 合到一个应用里。MyGo 不需要 cgo，所以任何机器都能为每个平台编译。有些步骤需要目标平台的工具，在其他系统上会跳过并给出提示：macOS 应用只在 macOS 上签名并放进磁盘映像（除非由你自己的命令[签名](#在-mac-以外签名)）；Windows 安装程序在其他系统上则只在安装了 [NSIS](#安装程序) 时制作。
 
 CLI 默认 `CGO_ENABLED=0`。如果应用的依赖需要 cgo，在环境中为 `mygo dev`、`mygo build` 和 `mygo generate` 设置 `CGO_ENABLED=1`。这些构建需要目标平台的 C 编译器；交叉编译时，把 `CC` 设为合适的交叉编译器。
 
@@ -68,7 +68,7 @@ export default defineConfig({
 ```sh
 mkdir -p icon
 xcrun actool AppIcon.icon --compile icon --platform macosx --target-device mac \
-  --minimum-deployment-target 12.0 --app-icon AppIcon \
+  --minimum-deployment-target 13.0 --app-icon AppIcon \
   --output-partial-info-plist icon/partial.plist
 ```
 
@@ -120,7 +120,7 @@ resources/
 └── windows-amd64/bin/server.exe    Windows on x86-64
 ```
 
-目录名采用与 `-platform` 目标相同的命名：只写系统（`darwin`、`linux` 或 `windows`）时适用于该系统的所有架构；同时指定系统和架构（如 `darwin-arm64` 或 `windows-amd64`）时只适用于对应目标。构建会将当前目标的平台资源与通用资源合并，所以上例的 Linux x86-64 应用包含 `data/seed.db` 和对应的 `bin/server`，不包含其他平台的资源。如果两个目录的文件会安装到同一路径，构建就会失败；使用其他工具的平台命名（如 `darwin-x64` 或 `macos`）也会报错，避免这些目录被误当作通用资源带入所有平台。如果同一系统下已有其他架构的目录，构建还会提示缺少专用目录的目标，例如已有 `linux-amd64` 时提示 `linux/arm64`。
+目录名采用与 `-platform` 目标相同的命名：只写系统（`darwin`、`linux` 或 `windows`）时适用于该系统的所有架构；同时指定系统和架构（如 `darwin-arm64` 或 `windows-amd64`）时只适用于对应目标。构建会将当前目标的平台资源与通用资源合并，所以上例的 Linux x86-64 应用包含 `data/seed.db` 和对应的 `bin/server`，不包含其他平台的资源。如果两个目录的文件会安装到同一路径，构建就会失败（两个目录都有、内容也相同的点文件，如 `.gitkeep`，只放入一次）；使用其他工具的平台命名（如 `darwin-x64` 或 `macos`）也会报错，避免这些目录被误当作通用资源带入所有平台。如果同一系统下已有其他架构的目录，构建还会提示缺少专用目录的目标，例如已有 `linux-amd64` 时提示 `linux/arm64`。
 
 通用 macOS 应用（`darwin/universal`）会带上 `darwin` 和 `darwin-universal`，并合并 `darwin-arm64` 与 `darwin-amd64`：一边的每个文件都必须在另一边有对应文件，程序和库会变成通用二进制文件（如 `lipo` 生成的那样），其他文件必须完全相同。两种架构都要用的内容，例如已经是通用二进制文件的程序，放在 `darwin` 里。
 
@@ -189,6 +189,21 @@ export default defineConfig({
 
 `mygo build` 会生成应用包，为它签名，再放进一个磁盘映像；磁盘映像的窗口会提示用户把应用拖到“应用程序”文件夹。
 
+### 安装包
+
+`macos.formats` 中有 `"pkg"` 时，`mygo build` 还会把应用打成一个安装包 `my-app-1.2.0-arm64.pkg`（命名方式与磁盘映像相同），它把应用安装到 /Applications。Mac App Store 只接受安装包形式的应用，设备管理服务（Jamf、Intune）也安装这种包。安装包由 macOS 自带的 `productbuild` 生成，并用 `macos.installerIdentity` 签名：在 Mac App Store 以外分发时用 Developer ID Installer 身份，设置了 `macos.notarize` 时还会对它进行公证；面向 Mac App Store 时用 3rd Party Mac Developer Installer 身份。没有设置身份时，安装包不签名。
+
+```ts
+export default defineConfig({
+  macos: {
+    signingIdentity: "Developer ID Application: Jane Doe (TEAMID)",
+    installerIdentity: "Developer ID Installer: Jane Doe (TEAMID)",
+    formats: ["dmg", "pkg"],
+    notarize: { keychainProfile: "notary" },
+  },
+});
+```
+
 ### 签名与公证
 
 默认使用 ad hoc 签名，应用能在构建它的 Mac 上运行，但会在其他 Mac 上被 Gatekeeper 拦截。要分发应用，应使用 [Apple Developer Program](https://developer.apple.com/programs/) 提供的 Developer ID 签名，并提交 Apple 公证：
@@ -217,6 +232,30 @@ security unlock-keychain ~/Library/Keychains/login.keychain-db
 security set-key-partition-list -S apple-tool:,apple: -s ~/Library/Keychains/login.keychain-db
 ```
 
+### 在 Mac 以外签名
+
+`codesign` 需要 macOS：在其他系统上，`mygo build` 只保留 Go 链接器给应用的签名，其他 Mac 都打不开这样的应用。要在 Linux 上发布 Mac 应用，例如用一个 CI 运行器构建所有平台，就用你自己的命令签名，其中 `%1` 是应用包，例如使用 [rcodesign](https://github.com/indygreg/apple-platform-rs)：
+
+```ts
+export default defineConfig({
+  macos: { signCommand: "scripts/sign-macos.sh %1" },
+});
+```
+
+```sh
+#!/bin/sh
+# scripts/sign-macos.sh: sign the app with a Developer ID, then notarize
+# it with an App Store Connect API key and staple the ticket.
+set -e
+rcodesign sign --p12-file "$MACOS_CERTIFICATE_FILE" --p12-password "$MACOS_CERTIFICATE_PASSWORD" \
+  --code-signature-flags runtime "$1"
+rcodesign notary-submit --api-key-path "$APP_STORE_CONNECT_KEY_FILE" --staple "$1"
+```
+
+`mygo build` 在任何系统上都会运行这个命令来代替 `codesign`：时机是应用包已包含所有内容（包括[描述文件](#描述文件)）之后、任何步骤使用它之前。因此[更新](updates.md)归档、增量更新和清单里都是命令签过名的应用，在 Mac 上磁盘映像也是。命令失败，构建也随之失败。命令要为整个应用包签名，包括资源中的代码，并赋予它需要的权限：`entitlements` 和 `helperEntitlements` 只用于 `codesign`。`signingIdentity` 仍然签署磁盘映像（只有 macOS 能制作），`mygo dev` 也仍然用 `codesign` 签名。
+
+没有 `signCommand` 时，在 Mac 以外写入更新的构建会警告：更新里是未签名的应用，更新到它的已安装副本将无法再打开；构建之后再为应用签名，也不会改变已写好的更新。
+
 ### Info.plist 与授权
 
 `macos.infoPlist` 向应用的 `Info.plist` 添加键，或替换 MyGo 的 `Info.plist`，例如使用摄像头或麦克风的页面所需的用途说明：
@@ -235,7 +274,7 @@ export default defineConfig({
 });
 ```
 
-`entitlements` 指定一份授权属性列表，用于为应用签名；`helperEntitlements` 则为[辅助可执行文件](#辅助可执行文件)签名。`minimumSystemVersion` 是应用支持的最旧 macOS，默认 12.0。
+`entitlements` 指定一份授权属性列表，用于为应用签名；`helperEntitlements` 则为[辅助可执行文件](#辅助可执行文件)签名。`minimumSystemVersion` 是应用支持的最旧 macOS，默认也最早是 13.0：Go 编译的程序只能在 macOS 13 及更高版本上运行。
 
 ### 描述文件
 
@@ -269,6 +308,31 @@ export default defineConfig(({ command }) => ({
 
 把描述文件排除在版本控制之外，通过构建环境提供它们的路径。见 Apple 的 [Inside code signing: provisioning profiles](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)。
 
+### 应用扩展
+
+应用扩展（如让应用出现在其他应用“共享”菜单中的共享扩展）是应用 `Contents/PlugIns` 中一个独立的包。macOS 只在 App Sandbox 中加载应用扩展，所以扩展有自己的授权，应用本身不必有。用 Xcode 或脚本单独构建它，用它的授权为它签名（ad hoc 签名即可），然后在 `macos.extensions` 中列出：
+
+```ts
+export default defineConfig({
+  identifier: "com.example.app",
+  macos: {
+    signingIdentity: "Developer ID Application: Jane Doe (TEAMID)",
+    extensions: [{ path: "build/ShareExtension.appex" }],
+  },
+});
+```
+
+`mygo build` 把每个扩展复制进 `Contents/PlugIns`，并在签名应用之前用 `signingIdentity` 为它签名：使用 Developer ID 时启用强化运行时并加上时间戳，同时保留它签名时的授权。随后应用从内到外逐个签名，而不用 `codesign --deep`，因为后者会用应用的授权替换扩展自己的授权。扩展的标识符必须以应用的标识符加一个点开头，如 `com.example.app.share`。请以 Release 配置构建扩展：Xcode 给调试构建加上的 `com.apple.security.get-task-allow` 授权会被扩展保留下来，而公证会拒绝它。在其他系统上构建时不签名，只能读取 XML 格式的 `Info.plist`。
+
+`mygo dev` 不带上扩展，所以开发应用不会在“共享”菜单中再添一份。构建出的应用运行过一次后，`pluginkit -m -i com.example.app.share` 可以查看 macOS 是否找到了扩展。
+
+### Mac App Store
+
+App Review 可能会拒绝使用私有 API 的应用。MyGo 只在应用设置了某些选项时才会调用 AppKit 的少数私有方法，所以面向 Mac App Store 的应用不要使用这些选项：
+
+- 带标题栏窗口上的 `WindowOptions.CornerRadius`，这种窗口的圆角由 AppKit 绘制：MyGo 会覆盖 AppKit 窗口框架的私有方法 `_getCachedWindowCornerRadii`、`_getCachedDefaultWindowCornerRadius` 和 `_adjustedCornerRadii:`，这些覆盖所在的类只在创建第一个带圆角半径的标题栏窗口时才定义。无边框窗口的 `CornerRadius` 只用公开 API；不给任何带标题栏的窗口设置半径的应用不会定义这些类，不过这些方法的名称仍然在它的可执行文件中。
+- `Window.SetActiveAppearance(true)`，它通过一个 AppKit 私有调用让窗口保持活动外观（见[尺寸、位置和状态](windows.md#尺寸位置和状态)）。
+
 ## Windows
 
 可执行文件包含图标、版本信息和应用清单（启用逐显示器 DPI 感知及现代控件），运行时不显示控制台窗口。可以在主包中放入自己的 `.syso` 文件来替换这些内容。
@@ -276,6 +340,8 @@ export default defineConfig(({ command }) => ({
 ### 安装程序
 
 `mygo build` 还会生成 `my-app-setup-1.2.0-amd64.exe`，名称取自应用的 [`slug`](configuration.md#应用)，并像磁盘映像一样包含架构，方便将不同架构的安装程序上传到同一个发布版本。它将应用安装到当前用户的 `%LOCALAPPDATA%\Programs\My App`，无需管理员权限，因此应用可以[自我更新](updates.md)；还会添加开始菜单快捷方式和“设置”中的卸载项，并注册应用的 URL 协议和文件关联。完成页提供运行应用和创建桌面快捷方式的选项，后者默认勾选；静默安装（`/S`）不创建桌面快捷方式。
+
+如果用户选择的文件夹里有其他文件，例如 `D:\Tools`，安装程序会为应用新建一个文件夹 `D:\Tools\My App`，因为卸载程序会移除应用的文件夹及其中的所有内容。
 
 快捷方式、“设置 > 应用”条目和安装程序标题默认使用应用的 `name`。如果希望可执行文件和文件夹保留简单名称，可以用 [`windows.displayName`](configuration.md#windows) 单独指定显示名称。例如，应用显示为 `天气助手`，可执行文件仍为 `%LOCALAPPDATA%\Programs\weather` 中的 `weather.exe`：
 
@@ -305,7 +371,7 @@ export default defineConfig({
 
 ### 安装程序钩子
 
-`windows.installerInclude` 向安装程序添加应用自己的步骤：一个相对于项目目录的 NSIS 脚本，安装程序会在 MUI2.nsh 及其语言之后包含它，就像 electron-builder 的 `include`。它定义的宏中，`customInstall` 在安装结束时运行，此时应用的文件已在 `$INSTDIR` 中；`customUnInstall` 在卸载时运行，在卸载程序移除 `$INSTDIR` 之前；`customInit` 在 `.onInit` 中运行，也就是安装程序启动时，例如在安装任何东西之前检查应用需要什么。脚本没有定义的宏会被跳过；脚本不存在时，`mygo build` 会停止。
+`windows.installerInclude` 向安装程序添加应用自己的步骤：一个相对于项目目录的 NSIS 脚本，安装程序会在 MUI2.nsh 及其语言之后包含它，就像 electron-builder 的 `include`。它定义的宏中，`customInstall` 在安装结束时运行，此时应用的文件已在 `$INSTDIR` 中；`customUnInstallBefore` 在卸载开始时运行，此时应用已关闭，卸载程序还没有删除快捷方式、注册表键和文件关联，例如趁安装仍完整时注销[包标识](configuration.md#windows)；`customUnInstall` 在卸载时运行，在卸载程序移除 `$INSTDIR` 之前；`customInit` 在 `.onInit` 中运行，也就是安装程序启动时，例如在安装任何东西之前检查应用需要什么。脚本没有定义的宏会被跳过；脚本不存在时，`mygo build` 会停止。
 
 ```ts
 export default defineConfig({
@@ -330,7 +396,35 @@ export default defineConfig({
 
 这些宏在静默安装和卸载（`/S`）中也会运行，[`install.ps1`](#macos-与-windows-的安装脚本)正是这样运行安装程序的：`IfSilent` 可以区分两者，消息框需要 `/SD` 才能自动应答。[更新](updates.md)不用安装程序就替换应用的文件，所以不会运行任何宏。`customUnInstall` 调用的函数属于卸载程序，以 `un.` 命名。
 
-安装程序仅为当前用户安装，无需管理员权限，便于应用自我更新。因此钩子也应只操作用户可写的位置，例如 `$LOCALAPPDATA` 和 `HKCU`。安装程序已提供安装目录选择，卸载程序只移除应用文件夹，保留应用数据。添加钩子不影响安装程序及卸载程序的签名。
+脚本也可以在卸载程序中询问用户。`customUnPage` 宏用 [nsDialogs](https://nsis.sourceforge.io/Docs/nsDialogs/Readme.html) 创建一个自己的页面，显示在卸载程序的确认页之前；用户离开该页面时运行 `customUnPageLeave`；没有 `customUnPage` 就没有这个页面。`customUnConfirmShow` 和 `customUnConfirmLeave` 分别在确认页显示时和用户离开它时运行，相当于 Modern UI 的 `MUI_PAGE_CUSTOMFUNCTION_SHOW` 和 `_LEAVE` 函数；在 `Leave` 宏中 `Abort` 会让用户留在该页面。静默卸载（`/S`）不显示任何页面，所以页面设置的变量保持默认值。下面的页面让用户选择是否删除应用保存在其文件夹之外的数据，默认不勾选，由 `customUnInstall` 读取这一选择：
+
+```nsis
+; build/installer.nsh
+!include "nsDialogs.nsh"
+Var RemoveData
+Var RemoveDataBox
+
+!macro customUnPage
+  !insertmacro MUI_HEADER_TEXT "Uninstall My App" "Choose what to remove."
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateCheckbox} 0 0 100% 12u "Also remove my data and settings"
+  Pop $RemoveDataBox
+  nsDialogs::Show
+!macroend
+
+!macro customUnPageLeave
+  ${NSD_GetState} $RemoveDataBox $RemoveData
+!macroend
+
+!macro customUnInstall
+  ${If} $RemoveData == ${BST_CHECKED}
+    RMDir /r "$LOCALAPPDATA\My App"
+  ${EndIf}
+!macroend
+```
+
+安装程序仅为当前用户安装，无需管理员权限，便于应用自我更新。因此钩子也应只操作用户可写的位置，例如 `$LOCALAPPDATA` 和 `HKCU`。安装程序已提供安装目录选择，卸载程序移除应用文件夹和用户的[登录时启动](app.md#登录时启动)条目，保留应用数据。添加钩子不影响安装程序及卸载程序的签名。
 
 ### 代码签名
 
@@ -365,16 +459,16 @@ export default defineConfig({
     comment: "Take notes",
     categories: ["Office"],
     depends: {
-      deb: ["libayatana-appindicator3-1"],
-      rpm: ["libayatana-appindicator-gtk3"],
-      arch: ["libayatana-appindicator"],
+      deb: ["libnotify4"],
+      rpm: ["libnotify"],
+      arch: ["libnotify"],
     },
     command: "my-app",
   },
 });
 ```
 
-这些包依赖 GTK 3 和 WebKitGTK；`depends` 可以为每种格式（`deb`、`rpm` 和 `arch`）添加更多包，也可以接受一个 Debian 包列表（如 `["libayatana-appindicator3-1"]`），由 MyGo 映射到它知道的 Arch Linux 和 RPM 包。
+这些包依赖 GTK 4.14 或更高版本，即 MyGo 能运行的最低版本（Debian 包中为 `libgtk-4-1 (>= 4.14)`，PKGBUILD 中为 `gtk4>=1:4.14`，RPM 包中为 GTK 的库加上 `(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)`，即 Fedora 或 openSUSE 的包），以及 WebKitGTK 6.0；`depends` 可以为每种格式（`deb`、`rpm` 和 `arch`）添加更多包，也可以接受一个 Debian 包列表（如 `["libnotify4"]`），由 MyGo 映射到它知道的 Arch Linux 和 RPM 包。
 完全不显示网页的应用（窗口和 `ui.WebView` 中都没有网页），例如[原生 UI](native.md) 应用，只需要 GTK。设置 `webview: false` 后，包依赖不再包含 WebKitGTK，`install.sh` 和在项目中运行的 `mygo doctor` 也不再检查它，因为应用不会加载它。
 `maintainer` 默认取 package.json 的 `author`，否则取应用名称。
 `comment` 在桌面条目和包中描述应用，`categories` 把它放进应用程序菜单（默认 `Utility`）。
@@ -411,7 +505,7 @@ makepkg -si
 | `arch` | amd64 为 `x86_64`，arm64 为 `aarch64` |
 | `url` | package.json 的 `homepage`，否则为 `updates.github` 的仓库 |
 | `license` | mygo.json 中的 `license`，否则 package.json 中的，否则 `LicenseRef-custom` |
-| `depends` | `gtk3`；除非 `linux.webview` 为 `false`，否则还有 `webkit2gtk-4.1`；然后是 `linux.depends.arch`。当 `linux.depends` 是 Debian 包列表时，则是其中每个 Debian 包对应的、MyGo 知道的 Arch Linux 包，如 `libnotify4` 对应 `libnotify`；对于找不到对应 Arch Linux 包的 Debian 包，构建会发出警告并将其省略 |
+| `depends` | `gtk4>=1:4.14`；除非 `linux.webview` 为 `false`，否则还有 `webkitgtk-6.0`；然后是 `linux.depends.arch`。当 `linux.depends` 是 Debian 包列表时，则是其中每个 Debian 包对应的、MyGo 知道的 Arch Linux 包，如 `libnotify4` 对应 `libnotify`；对于找不到对应 Arch Linux 包的 Debian 包，构建会发出警告并将其省略 |
 
 `-upload` 不会带上 PKGBUILD：PKGBUILD 打包的是它旁边的归档，而每个架构都有自己的 PKGBUILD。把它连同图标复制到从发布版本中下载的归档旁边，就能为该发布版本打包。
 
@@ -435,6 +529,7 @@ sh install.sh --uninstall   # keeps the settings and data of the app
 ```
 
 再次运行会在已安装版本之上安装它找到的版本；指向应用已不再使用的名称的链接（slug 除外）会保留，就像用户自己创建的链接一样，直到 `--uninstall` 移除 `~/.local/bin` 中所有指向应用的链接。
+应用需要 GTK 4.14 或更高版本：系统的库缓存中的 GTK 4 比它旧，或只有 GTK 3 而没有 GTK 4 时，`install.sh` 不安装任何东西，并说明系统中是哪个 GTK 以及该怎么做。无法判断，或完全没有 GTK（如服务器）时，照常安装。
 应用需要 WebKitGTK，而 `install.sh` 不安装它：系统的库缓存中没有它时，脚本会在安装后说明这一点，并给出在 Debian、Ubuntu、Fedora、Arch 和 openSUSE 上安装它的命令，除非 `linux.webview` 为 `false`。
 应用自我更新时，会重新注册新版本的桌面条目和文件类型，因此新添加的 URL 协议或文件类型也会生效。希望通过系统包管理器更新应用时，可使用 Debian 或 RPM 包；其他情况可使用 `install.sh`，以便应用在 Linux 上自我更新。
 
@@ -489,4 +584,4 @@ resources/darwin/
 
 配置中设置了 `updates.github` 时，`mygo build -upload` 会把磁盘映像、安装程序、包、Linux 归档、安装脚本以及更新文件上传到该版本的 GitHub 发布版本，标签为 `v1.2.0`，并把该发布版本创建为草稿。检查草稿后发布它。这需要已登录的 [GitHub CLI](https://cli.github.com)（`gh`）。使用 `updates.s3` 时，它会把它们上传到 Amazon S3 或兼容服务（如 Cloudflare R2）的存储桶，凭据放在 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` 中（见[发布到 S3](updates.md#发布到-s3)）。
 
-在 CI 中于每个平台构建，并上传到同一个发布版本：macOS 运行器负责签名、公证并制作磁盘映像；任何运行器都能编译和打包 Windows 与 Linux 应用。把签名密钥保存在 CI 的机密变量中：`MYGO_WINDOWS_CERTIFICATE_PASSWORD`、`MYGO_UPDATER_PRIVATE_KEY`，以及 macOS 运行器钥匙串中的公证凭据。[GitHub Actions](github-actions.md) 有一个完成这一切的工作流。
+在 CI 中于每个平台构建，并上传到同一个发布版本：macOS 运行器负责签名、公证并制作磁盘映像；任何运行器都能编译和打包 Windows 与 Linux 应用，以及由 [`macos.signCommand`](#在-mac-以外签名) 签名的 macOS 应用。把签名密钥保存在 CI 的机密变量中：`MYGO_WINDOWS_CERTIFICATE_PASSWORD`、`MYGO_UPDATER_PRIVATE_KEY`，以及 macOS 运行器钥匙串中的公证凭据。[GitHub Actions](github-actions.md) 有一个完成这一切的工作流。

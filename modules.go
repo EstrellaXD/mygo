@@ -69,15 +69,14 @@ func (ShellModule) TrashItem(path string) error {
 // path where it landed inside the trash directory, so an app can put it
 // back exactly. A relative path is relative to the working directory.
 //
-// It is supported on macOS only. On Windows, Linux and in browsers it
-// returns ("", ErrUnsupported): Windows's IFileOperation and Linux's
-// g_file_trash do not report the resulting path. Use TrashItem there, and
-// record the original path yourself before trashing, as Finder's "Put
-// Back" does on macOS.
+// It is supported on macOS, Windows and Linux; in browsers it returns
+// ("", ErrUnsupported).
 //
-// On macOS the returned path is where the system left the item, which may
-// not be the same name as the input: Finder renames an item that collides
-// with one already in the trash ("foo.txt" -> "foo 2.txt").
+// The returned path is where the system left the item, which may not be
+// the same name as the input: the trash renames an item that collides
+// with one already there (Finder: "foo.txt" -> "foo 2.txt"; Windows: a
+// $R file of the recycle bin; Linux: the name GIO picked in the trash's
+// files directory).
 func (ShellModule) TrashItemResult(path string) (string, error) {
 	needsApp("Shell.TrashItemResult")
 	abs, err := filepath.Abs(path)
@@ -230,6 +229,8 @@ type ClipboardModule struct{}
 var Clipboard ClipboardModule
 
 // ReadText returns the plain text on the clipboard.
+// On Windows it converts CRLF line endings to LF. Read(transfer.Text)
+// preserves the original bytes of a registered text/plain representation.
 func (ClipboardModule) ReadText() string {
 	needsApp("Clipboard.ReadText")
 	return clipboardNativeValue(func() string { return backend().Clipboard().ReadText() })
@@ -406,7 +407,7 @@ type ThemePreferences struct {
 	// straight alpha, or the zero color (A 0) where the desktop has none,
 	// as Linux desktops whose settings portal has no accent-color and
 	// browsers. Package ui's default theme already follows it; elsewhere
-	// ui.RGB(Accent.R, Accent.G, Accent.B) makes it a ui.Color.
+	// style.RGB(Accent.R, Accent.G, Accent.B) makes it a style.Color.
 	Accent color.NRGBA
 	// ReduceMotion reports that the desktop asks for less motion: macOS's
 	// Reduce Motion, Windows's animation effects and GNOME's animations
@@ -589,11 +590,11 @@ func (t *ThemeModule) apply() {
 }
 
 // SetGTKCSS styles the widgets GTK draws for the app on Linux with css, a
-// GTK 3 style sheet: the decorations GTK draws around windows, the title
-// buttons of hidden title bars (TitleBarStyle), menus and dialogs, for a
-// frame that matches the rest of the desktop, as GTK 4's flat header bars
-// and round title buttons. Pages and native UI, which MyGo draws, never
-// see it. GTK takes the sheet at the user's priority
+// GTK 4 style sheet: the decorations GTK draws around windows, the title
+// buttons of hidden title bars (TitleBarStyle, windowcontrols buttons),
+// menus and dialogs, for a frame that matches the rest of the desktop, as
+// flat header bars and round title buttons. Pages and native UI, which
+// MyGo draws, never see it. GTK takes the sheet at the user's priority
 // (GTK_STYLE_PROVIDER_PRIORITY_USER), above the theme's rules and MyGo's
 // own. A later call replaces the sheet, and "" removes it. A sheet that
 // does not parse returns GTK's error, and the sheet set before stays. On
@@ -651,9 +652,9 @@ func (b WindowButtons) Empty() bool { return len(b.Start) == 0 && len(b.End) == 
 // On macOS they are close, minimize and maximize at the start; on Windows
 // minimize, maximize and close at the end. On Linux the desktop's button
 // layout (gtk-decoration-layout) decides, as it does for the buttons of a
-// hidden title bar (TitleBarStyle): none under a Wayland compositor that
-// decorates windows itself, as tiling ones such as Hyprland and Sway,
-// which draw no buttons, and none where the user emptied the layout, as
+// hidden title bar (TitleBarStyle): none under a tiling Wayland compositor
+// that decorates windows itself, as Hyprland and Sway, which draw no
+// buttons, and none where the user emptied the layout, as
 // users of tiling window managers on X11 do. OnUpdated tells when it
 // changes. It is safe from any goroutine; like the other calls that need
 // the running app, it panics on the main goroutine before App.Run.
@@ -697,10 +698,18 @@ type GlobalShortcutModule struct {
 	keyByID map[int]string
 	onKeys  map[int]func(string)
 	keys    map[int]string // what onKeys last heard
+	names   map[int]string // GlobalShortcutOptions.ID
 }
 
 // GlobalShortcutOptions describes a shortcut to GlobalShortcut.RegisterWith.
 type GlobalShortcutOptions struct {
+	// ID names the shortcut to desktops that bind shortcuts for apps (the
+	// GlobalShortcuts portal on Wayland), which keep the keys a user gave
+	// it by it, and which a user's configuration names it by, as
+	// Hyprland's global, "<app>:<ID>". The accelerator when empty: give
+	// one that says what the shortcut does ("toggle-window") and stays the
+	// same as the app changes its keys. IDs of the app's shortcuts differ.
+	ID string
 	// Description says what the shortcut does, such as "Stop all". Desktops
 	// that bind shortcuts for apps, as on Wayland, show it where they ask
 	// the user to confirm the shortcut and in their settings; empty, they
@@ -756,16 +765,30 @@ func (g *GlobalShortcutModule) RegisterWith(acc string, opts GlobalShortcutOptio
 		g.mu.Unlock()
 		return errors.New("mygo: shortcut " + key + " is already registered")
 	}
+	if opts.ID != "" {
+		for _, name := range g.names {
+			if name == opts.ID {
+				g.mu.Unlock()
+				return errors.New("mygo: another shortcut has the ID " + opts.ID)
+			}
+		}
+	}
 	g.next++
 	id := g.next
 	g.byKey[key] = id
+	if opts.ID != "" {
+		if g.names == nil {
+			g.names = map[int]string{}
+		}
+		g.names[id] = opts.ID
+	}
 	if opts.OnKeys != nil {
 		// Before the desktop hears of the shortcut: its answer may come
 		// while this call is on its way back.
 		g.onKeys[id] = opts.OnKeys
 	}
 	g.mu.Unlock()
-	if err := onMainValue(func() error { return backend().RegisterHotkey(id, acc, opts.Description) }); err != nil {
+	if err := onMainValue(func() error { return backend().RegisterHotkey(id, acc, platform.HotkeyOptions{Name: opts.ID, Description: opts.Description}) }); err != nil {
 		g.mu.Lock()
 		if g.byKey[key] == id {
 			delete(g.byKey, key)
@@ -828,7 +851,7 @@ func (g *GlobalShortcutModule) UnregisterAll() {
 		ids = append(ids, id)
 	}
 	g.byKey, g.byID, g.keyByID = map[string]int{}, map[int]func(){}, map[int]string{}
-	g.onKeys, g.keys = map[int]func(string){}, map[int]string{}
+	g.onKeys, g.keys, g.names = map[int]func(string){}, map[int]string{}, nil
 	g.mu.Unlock()
 	onMain(func() {
 		for _, id := range ids {
@@ -851,6 +874,7 @@ func (g *GlobalShortcutModule) pressed(id int) {
 func (g *GlobalShortcutModule) forgetKeys(id int) {
 	delete(g.onKeys, id)
 	delete(g.keys, id)
+	delete(g.names, id)
 }
 
 // bound tells a shortcut the keys the desktop has for it, when it has not
@@ -928,6 +952,7 @@ func NewTray(opts TrayOptions) (*Tray, error) {
 	t := &Tray{menu: opts.Menu}
 	var err error
 	onMain(func() {
+		linkTrays()
 		t.native, err = backend().NewTray(opts.ID, trayHandler{t})
 		if err != nil {
 			return
@@ -937,6 +962,9 @@ func NewTray(opts TrayOptions) (*Tray, error) {
 		}
 		if len(opts.Icon) > 0 {
 			if err = t.native.SetImage(opts.Icon, opts.IconIsTemplate); err != nil {
+				// The icon is not returned, so nothing could remove it.
+				t.native.Destroy()
+				t.native = nil
 				return
 			}
 		}
@@ -1006,6 +1034,13 @@ func (t *Tray) PopUpMenu() {
 // Bounds returns the position of the icon on screen. macOS shows a menu bar
 // item on each display: Bounds is the one the user last clicked, so a window
 // placed against it, as a flyout, goes on the display the user clicked.
+//
+// Bounds is empty where the icon has no place on screen to report: on
+// Linux, whose panels never say where their icons are, and on Windows for
+// an icon the user keeps in the notification area's overflow while that
+// flyout is closed. An empty Bounds does not mean the icon is gone: MyGo
+// adds every icon again when the notification area restarts, so don't
+// rebuild the tray on it.
 func (t *Tray) Bounds() Rectangle {
 	return onMainValue(func() Rectangle {
 		if t.native == nil {
@@ -1026,8 +1061,9 @@ func (t *Tray) Destroy() {
 }
 
 // OnClick is called when the icon is clicked and it has no menu. On Linux
-// it is the panel's activation as well: GNOME's AppIndicator extension
-// sends it for a double click, and opens the menu for a single one after
+// it is the panel's activation (StatusNotifierItem's Activate): KDE
+// Plasma, waybar and quickshell send it for a click, GNOME's AppIndicator
+// extension for a double click, opening the menu for a single one after
 // the double click time. While nothing listens the icon answers no
 // activation, so its menu still opens on the first click.
 func (t *Tray) OnClick(fn func()) func() {
@@ -1054,8 +1090,8 @@ func (t *Tray) OnRightClick(fn func()) (off func()) { return t.onRight.add(fn, f
 // bar, as AppKit tints its items (by the system's appearance, or the
 // wallpaper under a translucent menu bar), or the Windows taskbar, in
 // the system's mode, which may differ from the apps'. On Linux, where
-// AppIndicator tells nothing of the panel, it is the desktop's color
-// scheme (the settings portal's color-scheme), false without a portal.
+// panels tell nothing of their theme, it is the desktop's color scheme
+// (the settings portal's color-scheme), false without a portal.
 //
 // A template icon (TrayOptions.IconIsTemplate) follows the bar by itself:
 // Dark is for an icon in color, as one drawing its measures in theirs,
@@ -1082,6 +1118,12 @@ type NotificationOptions struct {
 	Body     string
 	// Silent suppresses the notification sound.
 	Silent bool
+	// Level is how much the notification interrupts the user: the default,
+	// NotificationActive, shows a banner and plays the sound;
+	// NotificationPassive puts it straight into the system's notification
+	// history, with no banner and no sound, where the platform has such a
+	// mode. See NotificationLevel for what each platform does.
+	Level NotificationLevel
 	// Group gathers the notifications that share it in one stack of
 	// Notification Center (macOS), such as the messages of a conversation.
 	// Empty leaves them in the app's.
@@ -1101,6 +1143,43 @@ type NotificationOptions struct {
 	// Other platforms ignore Sender. NewNotification copies it and Avatar.
 	Sender *NotificationSender
 }
+
+// NotificationLevel is how much a notification interrupts the user, as
+// macOS's interruption levels.
+//
+// macOS 12+ and iOS 15+ give it to the notification as its
+// interruptionLevel, and older versions ignore it. Android posts a passive
+// notification to a channel of minimum importance, in the notification
+// shade only, with no icon in the status bar, no sound and no pop-up, and
+// a time-sensitive one as an active one. Windows has no history-only mode
+// for its notification-area balloons, which it shows as toasts: a passive
+// notification is shown as an ordinary one without sound (as Silent), its
+// toast still pops up, and a time-sensitive one is shown as an active one.
+// Linux ignores the level.
+type NotificationLevel int
+
+const (
+	// NotificationActive is the default: the notification shows a banner
+	// and plays its sound (unless Silent), and waits in the system's
+	// notification history.
+	NotificationActive NotificationLevel = iota
+	// NotificationPassive puts the notification straight into the
+	// notification history, with no banner and no sound, also while the
+	// app is in the foreground: Notification Center on macOS and iOS, the
+	// notification shade on Android. It suits an app that already alerted
+	// the user in its own window, as a tray app's panel, and keeps the
+	// event for a user who was away. Windows still shows it, silent (see
+	// NotificationLevel).
+	NotificationPassive
+	// NotificationTimeSensitive asks macOS and iOS to show the
+	// notification at once, through a Focus that allows time-sensitive
+	// notifications, and keep it on screen longer. The app needs the
+	// com.apple.developer.usernotifications.time-sensitive entitlement
+	// (Time Sensitive Notifications in Xcode's capabilities); without it
+	// the system does not treat the notification as time-sensitive. Other
+	// platforms show it as an active one.
+	NotificationTimeSensitive
+)
 
 // NotificationSender is the sender of an incoming direct message.
 type NotificationSender struct {
@@ -1133,6 +1212,22 @@ func NotificationsSupported() bool {
 	return onMainValue(func() bool { return backend().NotificationsSupported() })
 }
 
+// NotificationSendersSupported reports whether the running app can display
+// sender avatars via NotificationOptions.Sender (macOS communication
+// notifications). It is read-only and never requests permission or shows a
+// notification. On platforms without communication notifications it returns
+// false.
+func NotificationSendersSupported() bool {
+	needsApp("NotificationSendersSupported")
+	return onMainValue(func() bool {
+		b := backend()
+		if sb, ok := b.(interface{ NotificationSendersSupported() bool }); ok {
+			return sb.NotificationSendersSupported()
+		}
+		return notificationSendersSupported(b)
+	})
+}
+
 // WebViewAvailable reports whether the system webview is there, and so
 // whether a window showing a web page can work: WKWebView on macOS,
 // WebKitGTK on Linux, the WebView2 Runtime on Windows. A window showing
@@ -1161,6 +1256,8 @@ func NotificationsSupported() bool {
 // which leaves WebView2 out, reports false.
 func WebViewAvailable() bool { return backend().WebViewAvailable() }
 
+var notificationImagesOnce sync.Once
+
 // NewNotification creates a notification; call Show to display it.
 func NewNotification(opts NotificationOptions) *Notification {
 	id := opts.ID
@@ -1170,7 +1267,7 @@ func NewNotification(opts NotificationOptions) *Notification {
 	}
 	opts.Image = slices.Clone(opts.Image)
 	if len(opts.Image) > 0 {
-		linkNotificationImages()
+		notificationImagesOnce.Do(linkNotificationImages)
 	}
 	if opts.Sender != nil {
 		sender := *opts.Sender
@@ -1235,6 +1332,7 @@ func (n *Notification) ShowContext(ctx context.Context) error {
 			Subtitle: n.opts.Subtitle,
 			Body:     n.opts.Body,
 			Silent:   n.opts.Silent,
+			Level:    platform.NotificationLevel(n.opts.Level),
 			Group:    n.opts.Group,
 			Image:    n.opts.Image,
 		}

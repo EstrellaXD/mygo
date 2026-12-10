@@ -36,10 +36,12 @@ mygo.NewWindow(mygo.WindowOptions{Title: "Inspector", Content: ui.View(app.view)
 | `Content` | 显示 MyGo 绘制的[原生 UI](ui/README.md)，而不是页面 |
 | `Width`, `Height` | 窗口的尺寸；使用 `UseContentSize` 时则是其所显示内容的尺寸 |
 | `X`, `Y` | 左上角；两者都为 0 时窗口居中 |
+| `Position` | 左上角，0, 0 也按原样放置：窗口不会居中，并忽略 `X`、`Y` |
 | `MinWidth`, `MinHeight`, `MaxWidth`, `MaxHeight` | 调整大小的限制；0 表示没有限制 |
 | `FitContent` | 按页面内容的大小设置页面区域，并在上面的限制内跟随它，如同[浮出窗口](#让浮出窗口适应其内容) |
 | `StateKey` | 在此键下记住窗口的边界和状态，见[下文](#记住窗口的位置) |
 | `Hidden` | 创建窗口但不显示它 |
+| `ConsumeActivationClick` | 对非键窗口的首次点击仅使其成为键窗口，不将按下事件传递给页面、原生 UI 或嵌入的 WebView（macOS、Windows）；系统窗口控件保留各自的行为，但自定义标题栏拖拽区域（`--app-region: drag`、`ui.Element.DragWindow`）需先激活窗口才能拖拽。在 Windows 上，未使用 `Content` 的普通 WebView2 页面窗口会在非激活时禁用其 WebView2 子控件，因此在窗口激活前无法接收滚轮滚动、悬停和文件拖放；原生 UI 与嵌入的 WebView 在非激活时仍保留这三项能力。默认情况下，该按下事件也会传递给内容 |
 | `Maximized`, `FullScreen` | 以最大化或全屏创建它 |
 | `Frameless` | 没有标题栏和边框：由页面绘制它们，见[自定义标题栏](frontend.md#自定义标题栏)，或[原生 UI](ui/windows.md) |
 | `TitleBarStyle` | 隐藏标题栏，但让窗口按钮浮在页面上方，见[自定义标题栏](frontend.md#自定义标题栏)，或浮在[原生 UI](ui/windows.md) 上方 |
@@ -48,17 +50,17 @@ mygo.NewWindow(mygo.WindowOptions{Title: "Inspector", Content: ui.View(app.view)
 | `HideWindowButtons` | 让隐藏式标题栏的窗口按钮不显示，并保留其可调整大小的上边缘、阴影和圆角：页面绘制自己的按钮，并调用 `Minimize`、`Maximize`、`Unmaximize` 和 `Close` |
 | `Transparent`, `Vibrancy` | 透明窗口，以及透明页面或[原生 UI](ui/windows.md) 背后的材质（macOS、Windows 11 22H2）：`VibrancyGlass` 和 `VibrancyGlassClear` 是 macOS 26 的 Liquid Glass。在 Windows 上，原生 UI 的透明窗口在未绘制任何内容的地方会透出背后的内容，而带材质的窗口没有菜单栏：Alt 和 F10 会以弹出菜单打开它的菜单 |
 | `VibrancyTint` | 为 Liquid Glass 着色，使用 CSS 语法，如 `"rgba(0, 122, 255, 0.3)"` 或 `"light-dark(...)"`；其他材质和平台会忽略它（macOS 26）。`SetVibrancyTint` 之后可以更改它 |
-| `CornerRadius` | 给无边框窗口加圆角：在 macOS 上，其内容和材质会被裁切到这些圆角；Windows 11 则会给它加上自己的圆角 |
+| `CornerRadius` | 给无边框窗口加圆角：在 macOS 上，其内容和材质会被裁切到这些圆角；Windows 11 则会给它加上自己的圆角。Windows 10 和 Linux 的窗口保持直角，`Transparent` 的无边框窗口由原生 UI 自己把每帧裁切到这个半径；在 Linux 上，隐藏标题栏的 `Transparent` 窗口也是如此。在 macOS 上，带标题栏的窗口的圆角会按这个半径绘制，代替系统的圆角，这要通过 AppKit 的私有方法实现：面向 [Mac App Store](distribution.md#mac-app-store) 的应用不应给带标题栏的窗口设置它 |
 | `BackgroundColor` | 在页面绘制之前填充窗口，使用 CSS 语法，如 `"#1e1e1e"`，或 `"light-dark(#f5f5f7, #1e1e1e)"` 以跟随外观 |
 | `Opacity` | 0 到 1 之间 |
 | `IgnoreMouseEvents` | 创建窗口时就让鼠标穿透到它背后的内容，如同之后调用 `SetIgnoreMouseEvents(true)`（见[点击穿透窗口](#点击穿透窗口)） |
-| `DisableResize`, `DisableMove`, `DisableMinimize`, `DisableMaximize`, `DisableClose`, `DisableFullScreen`, `DisableShadow` | 去掉相应能力。在 Wayland 下的 Linux 上，`DisableShadow` 让无边框窗口或隐藏式标题栏去掉 GTK 在它们周围绘制的阴影和边框 |
+| `DisableResize`, `DisableMove`, `DisableMinimize`, `DisableMaximize`, `DisableClose`, `DisableFocus`, `DisableFullScreen`, `DisableShadow` | 去掉相应能力。`DisableFocus` 让窗口在显示或被点击时不获得焦点，也不激活应用，适合 HUD 和屏幕边缘感应区；它从不获得键盘焦点，所以无法接收文本输入（仅限桌面；浮出窗口用 `FlyoutOptions.Focusable`）。在 Wayland 下的 Linux 上，`DisableShadow` 让无边框窗口或隐藏式标题栏去掉 GTK 在它们周围绘制的阴影和边框。在 Windows 上，同时设置 `DisableShadow` 和 `DisableResize`、且没有 `CornerRadius` 的无边框窗口不显示任何系统的东西：它可以是任意大小，小于 Windows 给带标题栏的窗口保留的 136×39 像素，面板也保持直角 |
 | `AlwaysOnTop` | 让窗口保持在其他窗口之上；在 Wayland 下仅限不在任务栏中的无边框窗口，见[点击穿透窗口](#点击穿透窗口) |
 | `SkipTaskbar` | 让窗口不出现在任务栏中（Linux、Windows） |
 | `AutoHideMenuBar` | 只在键盘焦点进入菜单栏时（按 Alt 或 F10）显示菜单栏（Linux、Windows），见[菜单栏](menus.md#菜单栏) |
 | `Parent`, `Modal` | 子窗口，对其父窗口模态，也可以是[叠在浮出窗口上的对话框](#叠在浮出窗口上的对话框)；对于紧挨其某一部分放置的窗口，见[浮出窗口](#浮出窗口) |
 | `Panel` | 启动器或快速输入的窗口，浮在所有应用之上，见[面板](#面板) |
-| `Page` | 窗口的[页面](#页面)选项：其预加载脚本、受信任的来源、Web 检查器、缩放、用户代理及其后缀、滑动和捏合 |
+| `Page` | 窗口的[页面](#页面)选项：其预加载脚本、受信任的来源、Web 检查器、缩放、用户代理及其后缀、滑动、捏合和用户的缩放 |
 
 ## 无闪烁地显示窗口
 
@@ -74,8 +76,8 @@ win.OnReadyToShow(win.Show)
 原生 UI 的视图在 `NewWindow` 返回后才首次运行，因此它可以使用 `NewWindow` 返回的窗口：
 
 ```go
-app.win = mygo.NewWindow(mygo.WindowOptions{Content: ui.View(func(c *ui.Context) {
-	ui.Text(c, app.win.Title()) // never nil
+app.win = mygo.NewWindow(mygo.WindowOptions{Content: ui.View(func() {
+	ui.Text(app.win.Title()) // never nil
 })})
 ```
 
@@ -83,7 +85,7 @@ app.win = mygo.NewWindow(mygo.WindowOptions{Content: ui.View(func(c *ui.Context)
 
 ## 记住窗口的位置
 
-带有 `StateKey` 时，窗口会在用户数据目录的 `window-state.json` 中记住自己的位置、尺寸以及最大化和全屏状态，该文件在窗口关闭和应用退出时写入。下一个用相同键创建的窗口（例如下次启动时）会取回这些状态，只要保存的位置能落在已连接的显示器上。它们会覆盖 `X`、`Y`、`Width`、`Height`、`UseContentSize`、`Maximized` 和 `FullScreen`，这些仍是首次启动的默认值。每种窗口用各自的键：`"main"`、`"preferences"`。
+带有 `StateKey` 时，窗口会在用户数据目录的 `window-state.json` 中记住自己的位置、尺寸以及最大化和全屏状态，该文件在窗口关闭和应用退出时写入。下一个用相同键创建的窗口（例如下次启动时）会取回这些状态，只要它会显示在某个已连接的显示器上、不大于该显示器的工作区，且标题栏位于工作区之内。它们会覆盖 `X`、`Y`、`Width`、`Height`、`UseContentSize`、`Maximized` 和 `FullScreen`，这些仍是首次启动的默认值。每种窗口用各自的键：`"main"`、`"preferences"`。
 
 在 Windows 上，状态还会以屏幕像素保存窗口的边界（`PixelX`、`PixelY`、`PixelWidth`、`PixelHeight`）：各显示器的缩放不同时，窗口在 DIP 中的位置会随缩放变化，而早期版本的状态无法区分这些显示器。
 
@@ -168,13 +170,19 @@ win.Hide()              // Show, ShowInactive (without focusing), IsVisible
 win.Focus()             // Blur, IsFocused
 ```
 
-`IsVisible` 告诉你窗口是否被 `Show` 显示过，且此后没有被 `Hide` 隐藏：在任何平台上，最小化的窗口仍然算可见，被其他窗口覆盖或位于另一个桌面的窗口也一样。`IsMinimized` 表示窗口已最小化，而在原生 UI 的窗口中，[`Context.WindowHidden`](ui/windows.md#隐藏的窗口) 则表示它是否有任何部分显示在屏幕上。
+`IsVisible` 告诉你窗口是否被 `Show` 显示过，且此后没有被 `Hide` 隐藏：在任何平台上，最小化的窗口仍然算可见，被其他窗口覆盖或位于另一个桌面的窗口也一样。`IsMinimized` 表示窗口已最小化，而在原生 UI 的窗口中，[`Context.WindowHidden`](ui/windows.md#活动隐藏和区域) 则表示它是否有任何部分显示在屏幕上。
 
-尺寸和位置以窗口的 DIP 计，无论其页面（`Page.SetZoomFactor`）或其[原生 UI](ui/windows.md#缩放)的缩放如何：在 1.25 的缩放下，1000 DIP 的页面区域显示页面的 800 个 CSS 像素，或视图的 800 个 DIP。`Bounds`、`ContentBounds`、`Size`、`ContentSize` 和 `Position` 会读回这些值；[`mygo.Screen`](native.md#显示器) 告诉你显示器的位置。`Bounds` 是整个窗口的边界，包括标题栏和边框（在 Linux X11 上是窗口管理器的框架），`ContentBounds` 则是页面或原生 UI 显示的区域（在菜单栏下方）的边界。在 Wayland 下的 Linux 上，合成器决定窗口去向，并忽略应用设置的位置，其装饰也不属于 `Bounds`。
+`CornerRadius` 返回窗口的圆角在屏幕上的半径，以 DIP 计，供从窗口边缘向内缩进的内容让自己的圆角与之同心：缩进 8 的卡片用 `CornerRadius() - 8`。在 macOS 上，它是无边框窗口的 `CornerRadius`，或系统绘制窗口时所用的圆角，取决于系统和标题栏（在 macOS 26 上，带 `TitleBarHiddenInset` 工具栏时为 26，不带时为 16）。在 Windows 11 上它是 8。圆角为直角的地方它是 0：全屏时、Windows 上的最大化窗口、Linux 上、浏览器中。
+
+```go
+inner := max(win.CornerRadius()-8, 0) // a card 8 DIPs in from the edges
+```
+
+尺寸和位置以窗口的 DIP 计，无论其页面（`Page.SetZoomFactor`）或其[原生 UI](ui/windows.md#10-尚未提供)的缩放如何：在 1.25 的缩放下，1000 DIP 的页面区域显示页面的 800 个 CSS 像素，或视图的 800 个 DIP。`Bounds`、`ContentBounds`、`Size`、`ContentSize` 和 `Position` 会读回这些值；[`mygo.Screen`](native.md#显示器) 告诉你显示器的位置。`Bounds` 是整个窗口的边界，包括标题栏和边框（在 Linux X11 上是窗口管理器的框架），`ContentBounds` 则是页面或原生 UI 显示的区域（在菜单栏下方）的边界。在 Wayland 下的 Linux 上，合成器决定窗口去向，并忽略应用设置的位置，其装饰也不属于 `Bounds`。
 
 其他属性：
 
-- `SetTitle`、`SetResizable`、`SetMovable`、`SetMinimizable`、`SetMaximizable`、`SetClosable`、`SetMinimumSize`、`SetMaximumSize`、`SetAlwaysOnTop`、`SetOpacity`、`SetHasShadow`、`SetBackgroundColor` 和 `SetVibrancy` 更改选项所设置的内容。在 Windows 上，`SetVibrancy` 更改用材质创建的窗口的材质，在其他窗口中则不显示任何材质。在 Linux 上，窗口保留创建时的阴影（`DisableShadow`）。
+- `SetTitle`、`SetResizable`、`SetMovable`、`SetMinimizable`、`SetMaximizable`、`SetClosable`、`SetMinimumSize`、`SetMaximumSize`、`SetAspectRatio`、`SetAlwaysOnTop`、`SetOpacity`、`SetHasShadow`、`SetBackgroundColor` 和 `SetVibrancy` 更改选项所设置的内容。在 Windows 上，`SetVibrancy` 更改用材质创建的窗口的材质，在其他窗口中则不显示任何材质。在 Linux 上，窗口保留创建时的阴影（`DisableShadow`）。
 - `SetIcon(png)` 给窗口自己的图标，显示在标题栏和任务栏按钮中（Linux、Windows）。
 - `SetSkipTaskbar` 让窗口不出现在任务栏中（Linux、Windows）。
 - `SetAutoHideMenuBar` 隐藏菜单栏，直到按 Alt 或 F10，或永久重新显示它（Linux、Windows）。
@@ -192,6 +200,17 @@ win.Focus()             // Blur, IsFocused
   ```
 
 - `FlashFrame(true)` 请求注意：任务栏按钮闪烁（Windows）、窗口被标记为紧急（Linux）或 Dock 图标弹跳（macOS）。
+- `SetAspectRatio(16.0 / 9.0)` 在用户调整窗口大小时让内容保持该宽高比，就像视频播放器保持画面的形状；`SetAspectRatio(0)` 再次解除限制。`SetBounds`、最大化和全屏不受此限制。在 Linux 上，X11 下窗口管理器会遵守这个比例；Wayland 合成器则可能不遵守。
+- `SetThumbBar` 在任务栏中窗口实时预览的下方放置缩略图工具栏（Windows）：一排最多 7 个小按钮，每个按钮有一个 PNG 图标、一段工具提示和一种状态：
+
+  ```go
+  win.SetThumbBar([]mygo.ThumbButton{
+      {Icon: back, ToolTip: "Back", Click: func(b *mygo.ThumbButton, win *mygo.Window) { goBack() }},
+      {Icon: play, ToolTip: "Play", Click: func(b *mygo.ThumbButton, win *mygo.Window) { play() }},
+  })
+  ```
+
+  首次调用确定按钮的数量和顺序（shell 的 `ThumbBarAddButtons` 只允许这样）；后续调用更新图标（传入新 PNG，或传 nil / 相同的 PNG 以保留原图标）、工具提示、`Disabled` 和 `Hidden` 状态，并替换 `Click` 函数。最重要的按钮放在前面：空间不足时工具栏从右侧截断。按钮的 `Click` 在主线程运行。其他平台上 `SetThumbBar` 返回 `errors.ErrUnsupported`。
 
 ## 活动与非活动窗口
 
@@ -199,7 +218,7 @@ win.Focus()             // Blur, IsFocused
 
 - 在 macOS 上，窗口处于非活动状态时，其材质（`Vibrancy`）会淡化为不透明的灰色，如同 AppKit 的侧边栏；Windows 11 则将其 Mica 或 Acrylic 绘制为纯色填充。面板和浮出窗口则让自己的材质保持活动，浮在任何位于前面的应用之上；用 `SetActiveAppearance(true)` 保持活动的窗口也是如此。
 - 窗口非活动时，页面会在 `<html>` 上获得 `data-mygo-window-inactive` 属性（供 CSS 使用），`mygo-runtime` 的 `windowActive()` 也会反映这一点（见[非活动窗口](frontend.md#非活动窗口)）。
-- 原生 UI 读取 `c.WindowActive()`，其内置控件把强调色淡化为灰色（见[原生 UI](ui/windows.md#活动与非活动窗口)）。
+- 原生 UI 读取 `c.WindowActive()`，其内置控件把强调色淡化为灰色（见[原生 UI](ui/windows.md#活动隐藏和区域)）。
 
 窗口所属的可聚焦浮出窗口获得键盘焦点时，父窗口仍保持活动状态，在 Windows 上其标题栏和 Mica 材质也保持活动外观。尚未获得过键盘焦点的窗口默认视为活动，以便即将获得焦点的窗口从第一帧起就呈现活动外观；通过 `ShowInactive` 显示的窗口除外。面板和没有父窗口的浮出窗口始终保持活动状态。
 
@@ -221,7 +240,7 @@ prefs := mygo.NewWindow(mygo.WindowOptions{
 
 ## 浮出窗口
 
-浮出窗口（flyout）是一种没有边框、背景或任务栏按钮的窗口，由父窗口拥有，紧挨父窗口的一个矩形放置，该矩形就是它的锚点：组合框的列表、悬停卡片、带表单的浮层。与原生 UI 的[浮层](ui/overlays.md)或页面的浮层不同，它可以延伸到父窗口的边缘之外，去哪里由显示器的工作区决定，而不是父窗口的内容。它的页面或[原生 UI](ui/README.md) 绘制其全部内容，包括背景：
+浮出窗口（flyout）是一种没有边框或任务栏按钮的窗口，由父窗口拥有，紧挨父窗口的一个矩形放置，该矩形就是它的锚点：组合框的列表、悬停卡片、带表单的浮层。与原生 UI 的[浮层](ui/overlays.md)或页面的浮层不同，它可以延伸到父窗口的边缘之外，去哪里由显示器的工作区决定，而不是父窗口的内容。它的页面或[原生 UI](ui/README.md) 绘制其全部内容，包括背景：
 
 ```go
 fl := mygo.NewFlyout(mygo.FlyoutOptions{
@@ -235,6 +254,8 @@ fl := mygo.NewFlyout(mygo.FlyoutOptions{
 })
 ```
 
+`BackgroundColor` 会以 `WindowOptions.BackgroundColor` 的语法填充浮出窗口，位于页面或原生 UI 之后，并让它变为不透明，而不是透明。
+
 锚点以相对于父窗口内容区域的 DIP 计，这正是 `ui.Element.Bounds` 为打开浮出窗口的元素给出的值；零尺寸的矩形会把它锚定到一个点。`Placement` 指定浮出窗口去往锚点的哪一侧，以及沿该侧如何对齐，如 `"bottom-start"`、`"right"` 或 `"top-end"`。工作区在那里没有空间时，浮出窗口翻到另一侧或另一端（如果那边有空间），然后滑回工作区，再缩小以适应它，如同 GTK 放置菜单、Wayland 合成器放置弹出窗口那样。它保持在父窗口之上，随父窗口移动并随它关闭。`SetAnchor` 让它紧挨另一个矩形放置，`SetSize` 在它所在的位置调整它的大小；`IsFlyout` 区分浮出窗口与其他窗口。
 
 设置 `Focusable` 后，浮出窗口一显示就获得键盘焦点，并像菜单一样，在用户点击外部、其他窗口获得焦点或应用失去活动状态时关闭。`OnClose` 监听器可以阻止关闭，但 Wayland 上的合成器会直接关闭它。在 Linux 和 Windows 上，外部点击只会关闭浮出窗口，与系统菜单一致；在 macOS 上，点击还会传递给指针下方的内容，但不会传递给锚点，与 AppKit 浮层一致。因此，点击用于打开浮出窗口的按钮只会关闭它，不会再次打开。菜单、选项列表和浮层通常应允许获得焦点，并自行处理方向键和 Enter 等按键。
@@ -245,16 +266,21 @@ fl := mygo.NewFlyout(mygo.FlyoutOptions{
 
 `Shadow` 在 macOS 上给它系统的窗口阴影：阴影跟随浮出窗口所绘制内容的形状，并用细线勾勒它（所以那里不要自己绘制边框）；在 Windows 上同样如此，Windows 11 会像给菜单加圆角那样给浮出窗口加圆角并勾勒它（所以那里既不要绘制边框，也不要绘制圆角）。
 
-在 macOS 上，`Popover` 会改用系统浮层外观：浮出窗口显示在 `NSPopover` 中，由系统绘制材质、圆角、指向锚点中央的箭头及动画。材质和箭头随应用主题变化，打开期间也会更新；不受托盘菜单栏图标的对比度外观影响。AppKit 会选择 `Placement` 指定的一侧或相反一侧，其他对齐设置和 `Gap` 不生效。与 AppKit 浮层一样，它显示期间会获得键盘焦点；设置 `Focusable` 后，点击其他位置会关闭它。内容不应在材质上覆盖背景：原生 UI 的 `c.Vibrancy()` 会报告该材质，视图只需在未使用该材质的场合自行绘制面板背景：
+在 macOS 上，`Popover` 会改用系统浮层外观：浮出窗口显示在 `NSPopover` 中，由系统绘制材质、圆角、指向锚点中央的箭头及动画。材质和箭头随应用主题变化，打开期间也会更新；不受托盘菜单栏图标的对比度外观影响。AppKit 会选择 `Placement` 指定的一侧或相反一侧，其他对齐设置和 `Gap` 不生效。与 AppKit 浮层一样，它显示期间会获得键盘焦点；设置 `Focusable` 后，点击其他位置会关闭它。内容不应在材质上覆盖背景：原生 UI 的 `c.Vibrancy()` 会报告该材质，视图只需在未使用该材质的场合自行绘制面板背景。`BackgroundColor` 用该颜色替代材质，箭头也是这个颜色（macOS 14），此时 `c.Vibrancy()` 不再报告材质：
 
 ```go
-func (app *App) about(c *ui.Context) {
-	c.Root().Background(ui.Transparent)
-	box := ui.Column(c).Fill() // over the popover's material
-	if !c.Vibrancy() {
-		box = ui.Column(c).Fill().Background(c.Theme().Surface).Radius(10)
-	}
-	box.Padding(12).Children(func() { ui.Text(c, "MyGo") })
+var panel = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12))
+
+func (app *App) about() {
+	c := ui.Current()
+	vibrant := c.Vibrancy()
+	c.Root().Style(s.Background(s.Transparent))
+	ui.Column().Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return panel // over the popover's material
+		}
+		return s.Of(panel, s.Background(s.Palette.Surface), s.Radius(10))
+	})).Children(func() { ui.Text("MyGo") })
 }
 ```
 
@@ -287,7 +313,7 @@ Linux 的托盘图标既不报告点击，也不报告自己的位置：在那�
 原生 UI 的[对话框](ui/dialog.md)绘制在所属窗口内部，因此在浮出窗口中会受到其边界裁切，托盘浮出窗口也可能没有其他可用的窗口。此时应另建一个以浮出窗口为父窗口的模态窗口：将浮出窗口设为 `Parent`，并启用 `Modal`。未指定 `X` 和 `Y` 时，模态窗口在浮出窗口上方居中，并调整位置以落在显示器工作区内；它始终位于浮出窗口之上，父窗口属于托盘时，还会位于其他应用的窗口之上。模态窗口显示期间，浮出窗口不接受输入，也不会因焦点变化而关闭；模态窗口关闭后，可聚焦的浮出窗口重新获得键盘焦点，并恢复失焦关闭的行为。关闭浮出窗口（例如点击托盘图标）也会关闭该模态窗口。
 
 ```go
-if ui.Button(c, "Quit…").Clicked() {
+ui.Button("Quit…").OnClick(func() {
 	mygo.NewWindow(mygo.WindowOptions{
 		Title:          "Quit?",
 		Parent:         panel,
@@ -298,7 +324,7 @@ if ui.Button(c, "Quit…").Clicked() {
 		DisableResize:  true,
 		Content:        ui.View(app.confirmQuit),
 	})
-}
+})
 ```
 
 在 macOS 上，该窗口不是附着式对话框（sheet），而是与它关联、处于同一层级的独立窗口。在 Wayland 上，带 `Parent` 的浮出窗口属于弹出窗口，模态窗口获得键盘焦点后是否保留弹出窗口由合成器决定；托盘浮出窗口属于普通窗口，因此会保留。
@@ -329,19 +355,19 @@ fl := mygo.NewFlyout(mygo.FlyoutOptions{
 	FitContent: true,
 	MinWidth:   260,
 	MaxHeight:  480,
-	Content: ui.View(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(12).Gap(8).Children(func() {
-			ui.Text(c, "Nodes")
-			ui.Scroll(c).Grow(1).Children(func() { app.nodes(c) })
-			if app.err != nil {
-				ui.Text(c, app.err.Error())
-			}
+	Content: ui.View(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
+			ui.Text("Nodes")
+			ui.ScrollView().Style(s.Grow(1)).Children(app.nodes)
+			ui.Show(func() bool { return app.err.Get() != "" }, func() {
+				ui.Text(app.err) // a signal the app sets as it fails
+			})
 		})
 	}),
 })
 ```
 
-每一帧在布局时都会测量根内容的大小，就像 CSS 的 `width: fit-content; height: auto`：宽度取其子元素最宽的一行（max-content），受 `MinWidth`、`MaxWidth` 和工作区限制；高度取该宽度下的高度，受 `MinHeight` 和 `MaxHeight` 限制，超出时其中的 `Scroll` 会滚动。`Fill` 和 `Grow` 在布局时取浮出窗口的大小，并按它们的内容测量。放置为 `Absolute` 的元素（如菜单和提示条）不占其中任何空间。测量出另一个大小的帧会调整浮出窗口的大小，重新对着其锚点放置（在工作区没有空间的地方翻转），下一帧再按该大小布局内容：变化后的第一帧会以浮出窗口原有的大小显示它。隐藏的浮出窗口不绘制帧：隐藏期间更改的内容（用 `Update` 或 `Invalidate`）会在 `Show` 或 `ShowInactive` 显示它时布局，浮出窗口会按该内容所取的大小显示。测量结果与上一帧相同的帧不会调整任何大小，因此 `SetSize` 给出的大小会保持不变，直到内容的大小改变。在窗口大小（`Context.Size`）确定后才构建内容的视图，会稳定在它所取的大小，而不是来回调整大小。
+每一帧在布局时都会测量根内容的大小，就像 CSS 的 `width: fit-content; height: auto`：宽度取其子元素最宽的一行（max-content），受 `MinWidth`、`MaxWidth` 和工作区限制；高度取该宽度下的高度，受 `MinHeight` 和 `MaxHeight` 限制，超出时其中的 `ScrollView` 会滚动。`s.Fill` 和 `Grow` 在布局时取浮出窗口的大小，并按它们的内容测量。放置为 `Absolute` 的元素（如菜单和提示条）不占其中任何空间。测量出另一个大小的帧会调整浮出窗口的大小，重新对着其锚点放置（在工作区没有空间的地方翻转），下一帧再按该大小布局内容：变化后的第一帧会以浮出窗口原有的大小显示它。隐藏的浮出窗口不绘制帧：隐藏期间更改的内容（用 `Update` 或 `Invalidate`）会在 `Show` 或 `ShowInactive` 显示它时布局，浮出窗口会按该内容所取的大小显示。测量结果与上一帧相同的帧不会调整任何大小，因此 `SetSize` 给出的大小会保持不变，直到内容的大小改变。在窗口大小（`Context.Size`）确定后才构建内容的视图，会稳定在它所取的大小，而不是来回调整大小。
 
 `WindowOptions.FitContent` 对窗口的页面区域做同样的事，例如对[面板](#面板)，在它的 `MinWidth`、`MinHeight`、`MaxWidth` 和 `MaxHeight` 以及其显示器的工作区之内。它只在内容大小改变时跟随内容，且只改变发生变化的那个维度，所以用户给可调整大小的窗口设定的大小会一直保持到那时；窗口最大化或全屏时则不会跟随。
 
@@ -362,6 +388,8 @@ fl := mygo.NewFlyout(mygo.FlyoutOptions{
 ```go
 mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory) // no Dock icon (macOS)
 mygo.App.OnWindowAllClosed(func() {})                     // keep running with no window
+var quitting bool // a quit closes the panel
+mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting = true })
 
 mygo.App.WhenReady(func() {
 	panel := mygo.NewWindow(mygo.WindowOptions{
@@ -375,10 +403,13 @@ mygo.App.WhenReady(func() {
 		URL:         "/launcher",
 	})
 	// Hide rather than close, so that it shows at once the next time:
-	// on Escape, Cmd-W or Alt-F4, and as the user goes elsewhere.
+	// on Escape, Cmd-W or Alt-F4, and as the user goes elsewhere. A quit
+	// closes it: a window kept open cancels the quit.
 	panel.OnClose(func(e *mygo.CloseEvent) {
-		e.PreventDefault()
-		panel.Hide()
+		if !quitting {
+			e.PreventDefault()
+			panel.Hide()
+		}
 	})
 	panel.OnBlur(panel.Hide)
 
@@ -404,9 +435,9 @@ mygo.App.WhenReady(func() {
 
 | | macOS | Linux | Windows |
 |---|---|---|---|
-| 窗口 | 一个带不激活样式的 `NSPanel`，从不是主窗口 | 一个工具窗口（`_NET_WM_WINDOW_TYPE_UTILITY`），保持在上面，不出现在任务栏和分页器中；Wayland 下是覆盖层的绘制表面（gtk-layer-shell） | 一个置顶的工具窗口（`WS_EX_TOOLWINDOW`），由一个隐藏窗口拥有，因此从不会有任务栏按钮，带 Windows 11 的圆角 |
+| 窗口 | 一个带不激活样式的 `NSPanel`，从不是主窗口 | 一个工具窗口（`_NET_WM_WINDOW_TYPE_UTILITY`），保持在上面，不出现在任务栏和分页器中；Wayland 下是覆盖层的绘制表面（gtk-layer-shell） | 一个置顶的工具窗口（`WS_EX_TOOLWINDOW`），由一个隐藏窗口拥有，因此从不会有任务栏按钮，带 Windows 11 的圆角，同时设置 `DisableShadow` 和 `DisableResize` 的无边框面板除外 |
 | 工作区 | 每个 Space，作为全屏辅助窗口（`CanJoinAllSpaces`、`FullScreenAuxiliary`），不在 Mission Control 和窗口循环中 | 每个工作区（粘性） | 它显示所在的虚拟桌面 |
-| 键盘 | 键窗口，应用保持非活动 | 活动窗口；在层 shell 的绘制表面上，显示期间独占 | 前台窗口，全局快捷键的按键让它取得 |
+| 键盘 | 键窗口，应用保持非活动 | 活动窗口；在层 shell 的绘制表面上，显示期间独占，或由 `ShowInactive` 显示时按需获取，在 KWin 上则只在第一次在它上面按下时才请求 | 前台窗口，全局快捷键的按键让它取得 |
 
 在 Wayland 下，应用不能自行设置普通窗口的位置或将其移到最前。若合成器支持 layer shell 协议（Sway、Hyprland、KDE Plasma、COSMIC……），且已安装 `libgtk-layer-shell.so.0`，面板会像这些桌面的启动器一样，使用该协议的绘制表面：显示在覆盖层，位于全屏窗口之上，不出现在任务栏中，默认在用户当前显示器上居中，也可通过 `X`、`Y` 或 `SetPosition` 定位。它与这些桌面的其他启动器一样，显示期间始终保持键盘焦点，从一开始就能接收按键；只有隐藏时才失焦，因此应处理 Escape 来关闭它，这也是用户预期的操作。在不支持该协议的桌面（例如 GNOME）上，面板与普通窗口一样，位置和层级由合成器决定。
 
@@ -520,6 +551,7 @@ mygo.NewWindow(mygo.WindowOptions{
 | `PictureInPicture` | 让页面的视频进入画中画，见[画中画](#画中画)（macOS；WebView2 已经允许） |
 | `SwipeNavigation` | 水平滑动会在页面历史中后退和前进，如同浏览器，见[手势](#滑动和捏合) |
 | `PinchZoom` | 捏合会放大页面，如同浏览器，见[手势](#滑动和捏合) |
+| `ZoomControl` | 用户可以用 Ctrl+滚轮缩放页面，如同浏览器，见[用户的缩放](#用户的缩放) |
 | `UserAgentSuffix` | 附加到用户代理而不是替换它（`UserAgent` 会替换），如 `"MyApp/1.2"`；它也会附加到 `UserAgent`，`SetUserAgent` 会保留它，且会去掉首尾空格 |
 | `ContentRules` | 阻止页面加载的内容并隐藏页面一部分的规则，见[阻止内容](#阻止内容) |
 | `BackgroundThrottling` | `ThrottlingOn`（web view 自己的）或 `ThrottlingOff`，后者让页面在其窗口隐藏、最小化或被覆盖时继续运行，见[后台页面](#后台页面) |
@@ -579,6 +611,31 @@ mygo.NewWindow(mygo.WindowOptions{
 
 WebKitGTK 和 WebView2 默认开启捏合，WebView2 还默认开启滑动：除非页面要求，MyGo 会关闭它们。
 
+### 表单自动填充
+
+WebView2 会记住输入到页面字段里的内容，并在字段聚焦时给出建议。MyGo 会关掉这项（`ICoreWebView2Settings4` 的 `IsGeneralAutofillEnabled`），因为 WKWebView 和 WebKitGTK 不保留表单历史。这个设置属于配置文件（profile），所以同一个会话里的每个页面都是关着的，窗口页面和 [web view](ui/web-view.md) 页面都一样。没有 Settings4 的 WebView2 Runtime（1.0.902.49 之前）保持它自己的行为，即开启。密码保存保持关闭，这已经是 WebView2 的默认值。
+
+### 用户的缩放
+
+页面按应用的缩放而缩放：通过 `ZoomFactor` 和 `SetZoomFactor`，或“视图”菜单中的缩放菜单项（`RoleZoomIn`、`RoleZoomOut` 和 `RoleResetZoom`，macOS 默认菜单中的也是），而不像在浏览器中那样随用户缩放，这与桌面应用的惯例一致：页面就是其界面的应用，会让页面保持它布局时的大小。`ZoomControl` 让用户也能缩放页面，窗口页面和 [web view](ui/web-view.md) 页面均适用：
+
+```go
+mygo.NewWindow(mygo.WindowOptions{
+	URL:  "/manual/",
+	Page: mygo.PageOptions{ZoomControl: true},
+})
+```
+
+| | `ZoomControl` |
+|---|---|
+| Windows | Ctrl+滚轮，以及在 WebView2 自带按键开启时的 Ctrl+加号和 Ctrl+减号，这些按键随[检查器](frontend.md#网页检查器)一起提供（`IsZoomControlEnabled`） |
+| macOS | 无：WKWebView 自身不会因任何按键或滚轮而缩放 |
+| Linux | 无：WebKitGTK 自身不会因任何按键或滚轮而缩放 |
+
+`Page.ZoomFactor` 会报告用户的缩放，页面也会像得知 `SetZoomFactor` 的缩放那样得知它。WebView2 会为每个站点记住一个缩放：页面导航到另一个站点时，它可能恢复该站点上次的缩放，`ZoomFactor` 也会随之变化。
+
+在有 `ZoomControl` 之前，WebView2 允许用户用 Ctrl+滚轮缩放每个页面：仍应如此缩放的页面需要设置它。
+
 ### 主题色
 
 `ThemeColor` 返回页面的主题色，即其 `<meta name="theme-color">`，以便应用可以按页面给标题栏、工具栏或窗口背景着色，如同 Safari；`OnThemeColorChanged` 在它改变时告知：
@@ -589,7 +646,7 @@ page.OnThemeColorChanged(func(c color.NRGBA, ok bool) {
 	if !ok {
 		c = defaultToolbarColor // the page has none
 	}
-	toolbar.SetBackground(ui.RGB(c.R, c.G, c.B))
+	toolbarColor.Set(s.RGB(c.R, c.G, c.B)) // a signal the toolbar's style reads
 })
 ```
 
@@ -815,6 +872,21 @@ win.Page().OnDownloadDone(func(d *mygo.Download) {
 })
 ```
 
+`mygo.ControlDownload` 返回事件所宣布的那次下载的控制，就像 WebView2 的 `DownloadStarting` 和 Electron 的 `will-download` 交出它们的下载对象一样：`OnProgress` 报告已收到的字节数和服务器声明的总数（未知时为 0），`Pause`、`Resume` 和 `Cancel` 控制下载。在 `OnWillDownload` 监听器中调用它，监听器可以把控制留到以后使用：
+
+```go
+win.Page().OnWillDownload(func(e *mygo.DownloadEvent) {
+	c := mygo.ControlDownload(e)
+	c.OnProgress(func(received, total int64) {
+		updateBar(received, total)
+	})
+	pauseButton.OnClick(func() { c.Pause() })
+	cancelButton.OnClick(c.Cancel)
+})
+```
+
+控制是一个函数而不是 `DownloadEvent` 的方法，这样从不控制下载的应用不会链接它们的代码。应用自己协议的下载由 MyGo 自己提供，在各平台都能暂停和恢复；引擎的下载只有 Windows 能暂停和恢复：macOS 的 WKWebView 和 Linux 的 WebKitGTK 只能取消，在那里 `Pause` 返回 `ErrUnsupported`。控制在下载开始运行后才起作用：在监听器中调用 `Pause`、`Resume` 和 `Cancel` 不起作用（在那里要取消下载，请阻止该事件），下载结束后也不起作用，而 `OnProgress` 可以在监听器中调用。`OnDownloadDone` 仍然报告下载如何结束：被取消的下载以包装了 `mygo.ErrDownloadCanceled` 的错误结束，应用可以借此区分取消和失败。失败的下载结束时会设置 `Err`。
+
 ### 权限
 
 页面可以请求摄像头、麦克风、位置或通知权限。默认情况下，应用自己的页面（包括使用自定义协议的页面，见[信任](frontend.md#信任)）会获准，其他页面则会被拒绝。设置 `Page.SetPermissionHandler` 后，由该处理器决定是否授权；它在主线程上运行：
@@ -950,30 +1022,28 @@ pid := win.Page().GPUProcessID()
 
 ## Linux 上的 GTK 样式
 
-在 Linux 上，GTK 会用桌面的 GTK 3 主题自己绘制窗口框架的一部分：桌面交给应用自行装饰的窗口，其标题栏和装饰（Wayland 上的 GNOME）、GTK 在 Wayland 上围绕无边框窗口或隐藏式标题栏绘制的阴影和边框，以及隐藏式标题栏的标题按钮；其菜单和对话框也是如此。`mygo.Theme.SetGTKCSS` 用应用自己的 GTK 3 样式表为它们设置样式，以获得与桌面其余部分匹配的框架，如 GTK 4 和 libadwaita 应用的扁平标题栏和圆形标题按钮：
+在 Linux 上，GTK 会用桌面的 GTK 4 主题自己绘制窗口框架的一部分：桌面交给应用自行装饰的窗口，其标题栏和装饰（Wayland 上的 GNOME）、GTK 在 Wayland 上围绕无边框窗口或隐藏式标题栏绘制的阴影和边框，以及隐藏式标题栏的标题按钮；其菜单和对话框也是如此。`mygo.Theme.SetGTKCSS` 用应用自己的 GTK 4 样式表为它们设置样式，以获得与桌面其余部分匹配的框架，如扁平的标题栏和圆形标题按钮：
 
 ```go
-const gtk4Frame = `
-decoration { border-radius: 12px; box-shadow: 0 3px 9px 1px rgba(0, 0, 0, .28); }
-.maximized decoration, .fullscreen decoration, .tiled decoration { border-radius: 0; }
-.csd.popup decoration, tooltip.csd decoration { border-radius: 5px; }
+const flatFrame = `
+window.csd { border-radius: 12px; box-shadow: 0 3px 9px 1px rgba(0, 0, 0, .28); }
 headerbar { min-height: 46px; padding: 0 6px; background-color: #f9fafb;
             background-image: none; border-width: 0; box-shadow: none; }
-button.titlebutton { min-width: 24px; min-height: 24px; margin: 0 3px; padding: 0;
-                     border: none; border-radius: 9999px; background-color: transparent; }
+windowcontrols button { min-width: 24px; min-height: 24px; margin: 0 3px; padding: 0;
+                        border: none; border-radius: 9999px; background-color: transparent; }
 `
 
-if err := mygo.Theme.SetGTKCSS(gtk4Frame); err != nil {
+if err := mygo.Theme.SetGTKCSS(flatFrame); err != nil {
 	log.Print(err) // the sheet does not parse
 }
 ```
 
-- GTK 以用户的优先级（`GTK_STYLE_PROVIDER_PRIORITY_USER`）采用该样式表：其规则胜过主题的、MyGo 自己的以及用户的 `~/.config/gtk-3.0/gtk.css` 的规则。
+- GTK 以用户的优先级（`GTK_STYLE_PROVIDER_PRIORITY_USER`）采用该样式表：其规则胜过主题的、MyGo 自己的以及用户的 `~/.config/gtk-4.0/gtk.css` 的规则。
 - 另一次调用会替换该样式表，如同切换应用主题，`""` 会移除它。无法解析的样式表会返回 GTK 的错误，并指出位置，先前设置的样式表会保留。
 - 可以从任何 goroutine 调用，也可以在 `App.Run` 之前调用：其他 goroutine 会等待 Run 加载样式表后再返回；主 goroutine 中设置的样式表则留待 Run 加载，由 Run 记录错误，因为届时原调用已经返回，无法再返回错误。
 - 页面和原生 UI 从不会看到它：MyGo 绘制它们，而页面有自己的 CSS。在 macOS、Windows 和浏览器中，它什么也不做并返回 nil。
 
-GTK 3 只给它所装饰窗口的上角加圆角，无论 `decoration` 的 `border-radius` 是多少：它把装饰裁切到该半径，而从不裁切窗口的内容，所以页面或原生 UI 会覆盖下角，下角保持方形。需要四个圆角的窗口自己绘制它们：一个 `Frameless`、`Transparent` 的窗口（GTK 不给它加装饰，也没有阴影），其页面或原生 UI 给自己的背景加圆角，在合成窗口管理器下或在 Wayland 上。
+需要用自己的形状给角加圆角的窗口自己绘制它们：一个 `Frameless`、`Transparent` 的窗口（GTK 不给它加装饰，也没有阴影），其页面或原生 UI 给自己的背景加圆角，在合成窗口管理器下或在 Wayland 上。
 
 ## 原生访问
 

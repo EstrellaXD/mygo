@@ -42,6 +42,44 @@ var androidABIs = []struct{ abi, goarch, triple string }{
 	{"x86_64", "amd64", "x86_64-linux-android"},
 }
 
+// androidABI is the Android name of an ABI named by it or by its GOARCH,
+// or "".
+func androidABI(name string) string {
+	for _, a := range androidABIs {
+		if name == a.abi || name == a.goarch {
+			return a.abi
+		}
+	}
+	return ""
+}
+
+// allows reports whether the app is built for abi (android.abis).
+func (o Android) allows(abi string) bool {
+	return len(o.ABIs) == 0 || slices.ContainsFunc(o.ABIs, func(a string) bool { return androidABI(a) == abi })
+}
+
+// buildABIs are the ABIs a build for arch makes: arch's, or every one
+// android.abis allows when arch is "".
+func (o Android) buildABIs(arch string) ([]string, error) {
+	if arch != "" {
+		abi := androidABI(arch)
+		if abi == "" {
+			return nil, fmt.Errorf("unknown Android architecture %q: arm64, arm or amd64", arch)
+		}
+		if !o.allows(abi) {
+			return nil, fmt.Errorf("android.abis leaves out %s", arch)
+		}
+		return []string{abi}, nil
+	}
+	var abis []string
+	for _, a := range androidABIs {
+		if o.allows(a.abi) {
+			abis = append(abis, a.abi)
+		}
+	}
+	return abis, nil
+}
+
 // androidToolchain is the Android SDK, its NDK and the JDK Gradle runs on.
 type androidToolchain struct {
 	sdk, ndk, ndkBin, javaHome string
@@ -147,8 +185,9 @@ func (t *androidToolchain) buildGo(ctx context.Context, c, dc *Config, tk *task,
 		}
 	}
 	env := []string{"GOOS=android", "GOARCH=" + a.goarch, "CGO_ENABLED=1", "CC=" + t.clang(c, abi),
-		// 16 KB pages, which new devices have and Google Play asks for.
-		"CGO_LDFLAGS=-Wl,-z,max-page-size=16384"}
+		// 16 KB pages, which new devices have and Google Play asks for,
+		// after the user's flags, which replacing them would drop.
+		"CGO_LDFLAGS=" + androidCgoLDFlags(os.Getenv("CGO_LDFLAGS"))}
 	if a.goarch == "arm" {
 		env = append(env, "GOARM=7")
 	}
@@ -175,7 +214,7 @@ func (t *androidToolchain) buildGo(ctx context.Context, c, dc *Config, tk *task,
 		return err
 	}
 	os.Remove(strings.TrimSuffix(out, ".so") + ".h")
-	return nil
+	return checkSize(out, opts.maxSize)
 }
 
 // clang is the NDK's compiler for abi.
@@ -238,7 +277,7 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
 		fmt.Fprintf(&b, "    <uses-permission android:name=%q />\n", p)
 	}
 	theme := "Theme.MyGo"
-	if c.Android.Splash != "" {
+	if c.Android.Splash != "" || c.Android.HideSplashIcon {
 		theme = androidSplashTheme
 	}
 	b.WriteString(`    <application
@@ -253,11 +292,17 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
+`)
+	launcher := `            <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-`)
+`
+	// With a launcherAlias the launcher's entry is the alias's alone: one icon.
+	alias := c.Android.LauncherAlias
+	if alias == "" {
+		b.WriteString(launcher)
+	}
 	for _, s := range c.URLSchemes {
 		fmt.Fprintf(&b, `            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -267,17 +312,31 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
             </intent-filter>
 `, s)
 	}
-	for _, h := range c.Android.AppLinks {
+	for _, l := range c.Android.AppLinks {
 		// One filter a host: Android verifies the hosts of a filter together.
+		// A path keeps the host's other pages in the browser.
+		h, path, ok := strings.Cut(l, "/")
+		data := fmt.Sprintf("android:host=%q", h)
+		if ok {
+			data += fmt.Sprintf(" android:path=%q", "/"+path)
+		}
 		fmt.Fprintf(&b, `            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host=%q />
+                <data android:scheme="https" %s />
             </intent-filter>
-`, h)
+`, data)
 	}
 	b.WriteString("        </activity>\n")
+	if alias != "" {
+		fmt.Fprintf(&b, `        <activity-alias
+            android:name=%q
+            android:targetActivity="dev.mygo.MyGoActivity"
+            android:exported="true">
+%s        </activity-alias>
+`, alias, launcher)
+	}
 	for _, x := range plugins.manifestApplication() {
 		b.WriteString(x + "\n")
 	}
@@ -382,28 +441,44 @@ func flattenAdaptiveIcon(fg image.Image, background string) (image.Image, error)
 	return out, nil
 }
 
-// androidSplashTheme is the style the manifest names with android.splash:
-// the host's theme, which a resource of the same name could not replace in
-// its source set, with the splash screen's color.
+// androidSplashTheme is the style the manifest names with android.splash or
+// android.hideSplashIcon: the host's theme, which a resource of the same name
+// could not replace in its source set, with the splash screen's color and
+// icon.
 const androidSplashTheme = "Theme.MyGo.Splash"
 
 // writeAndroidSplash writes the style of the splash screen into res. Android
-// 12 and later take its color from windowSplashScreenBackground, and
+// 12 and later take its color from windowSplashScreenBackground and show
+// the app's icon on it unless windowSplashScreenAnimatedIcon hides it, and
 // earlier systems show the window's background while the app starts.
-func writeAndroidSplash(res, background string) error {
+// o.SplashDark, if any, is the color in dark mode.
+func writeAndroidSplash(res string, o Android) error {
 	style := func(items string) string {
 		return `<resources>
     <style name="` + androidSplashTheme + `" parent="Theme.MyGo">
-        <item name="android:windowBackground">@color/mygo_splash</item>
 ` + items + `    </style>
 </resources>
 `
 	}
-	return writeResFiles(res, map[string]string{
-		filepath.Join("values", "mygo_splash_color.xml"): fmt.Sprintf("<resources>\n    <color name=\"mygo_splash\">%s</color>\n</resources>\n", background),
-		filepath.Join("values", "mygo_splash.xml"):       style(""),
-		filepath.Join("values-v31", "mygo_splash.xml"):   style("        <item name=\"android:windowSplashScreenBackground\">@color/mygo_splash</item>\n"),
-	})
+	color := func(c string) string {
+		return fmt.Sprintf("<resources>\n    <color name=\"mygo_splash\">%s</color>\n</resources>\n", c)
+	}
+	files := map[string]string{}
+	var items, v31 string
+	if o.Splash != "" {
+		files[filepath.Join("values", "mygo_splash_color.xml")] = color(o.Splash)
+		if o.SplashDark != "" {
+			files[filepath.Join("values-night", "mygo_splash_color.xml")] = color(o.SplashDark)
+		}
+		items = "        <item name=\"android:windowBackground\">@color/mygo_splash</item>\n"
+		v31 = "        <item name=\"android:windowSplashScreenBackground\">@color/mygo_splash</item>\n"
+	}
+	if o.HideSplashIcon {
+		v31 += "        <item name=\"android:windowSplashScreenAnimatedIcon\">@android:color/transparent</item>\n"
+	}
+	files[filepath.Join("values", "mygo_splash.xml")] = style(items)
+	files[filepath.Join("values-v31", "mygo_splash.xml")] = style(items + v31)
+	return writeResFiles(res, files)
 }
 
 func writeResFiles(res string, files map[string]string) error {
@@ -425,6 +500,9 @@ func (o Android) packagingProps(props map[string]string) {
 	if o.ExtractNativeLibs {
 		props["mygoExtractNativeLibs"] = "true"
 	}
+	if o.V1Signing {
+		props["mygoV1Signing"] = "true"
+	}
 }
 
 // versionCode is the integer version Google Play orders uploads by.
@@ -445,16 +523,17 @@ func (o Android) versionCode(version string) int {
 
 // gradle builds the app with the host's project in dir: tasks such as
 // :app:assembleRelease, with the app's Go libraries in jniLibs and its
-// resources, manifest and icons in work.
-func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work, jniLibs string, tasks ...string) error {
+// resources, manifest and icons in work. A debug build is debuggable, a
+// release one too (mygo build -debug).
+func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work, jniLibs string, debug bool, tasks ...string) error {
 	res := filepath.Join(work, "res")
 	os.RemoveAll(res)
 	hasIcon, err := androidIcons(dc, res)
 	if err != nil {
 		return err
 	}
-	if dc.Android.Splash != "" {
-		if err := writeAndroidSplash(res, dc.Android.Splash); err != nil {
+	if dc.Android.Splash != "" || dc.Android.HideSplashIcon {
+		if err := writeAndroidSplash(res, dc.Android); err != nil {
 			return err
 		}
 	}
@@ -481,13 +560,16 @@ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work,
 	if err := copyResources(list, filepath.Join(assets, "resources")); err != nil {
 		return err
 	}
-	debug := slices.Contains(tasks, ":app:assembleDebug")
 	mods, err := c.phoneModules("android", debug)
 	if err != nil {
 		return err
 	}
+	nativeModules, err := androidModules(mods, dir)
+	if err != nil {
+		return err
+	}
 	props := map[string]string{
-		"mygoNativeModules":      androidModules(mods),
+		"mygoNativeModules":      nativeModules,
 		"mygoNdk":                t.ndk,
 		"mygoAbis":               strings.Join(abisIn(jniLibs), ","),
 		"mygoApplicationId":      dc.Identifier,
@@ -503,6 +585,9 @@ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work,
 	}
 	if hasIcon {
 		props["mygoIcon"] = "@mipmap/ic_launcher"
+	}
+	if debug {
+		props["mygoDebuggable"] = "true"
 	}
 	dc.Android.packagingProps(props)
 	if ks := dc.Android.Keystore; ks != "" {
@@ -563,18 +648,14 @@ func abisIn(jniLibs string) []string {
 // buildAndroid builds the app for Android: an .apk and an .aab for Google
 // Play, for every ABI, or one (android/arm64, android/arm, android/amd64).
 func buildAndroid(c *Config, opts buildOptions, arch string) ([]string, error) {
+	c = c.forAndroid()
 	t, err := newAndroidToolchain()
 	if err != nil {
 		return nil, err
 	}
-	var abis []string
-	for _, a := range androidABIs {
-		if arch == "" || arch == a.goarch || arch == a.abi {
-			abis = append(abis, a.abi)
-		}
-	}
-	if len(abis) == 0 {
-		return nil, fmt.Errorf("unknown Android architecture %q: arm64, arm or amd64", arch)
+	abis, err := c.Android.buildABIs(arch)
+	if err != nil {
+		return nil, err
 	}
 	dir := c.path(filepath.Join(".mygo", "android"))
 	if err := t.project(dir); err != nil {
@@ -595,11 +676,12 @@ func buildAndroid(c *Config, opts buildOptions, arch string) ([]string, error) {
 			}
 		}
 		tk.set("building the APK and the bundle (Gradle)")
-		return t.gradle(context.Background(), c, c, dir, work, jniLibs, ":app:assembleRelease", ":app:bundleRelease")
+		return t.gradle(context.Background(), c, c, dir, work, jniLibs, opts.debug, ":app:assembleRelease", ":app:bundleRelease")
 	}()
 	if err := tk.end(err, "Built for Android"); err != nil {
 		return nil, err
 	}
+	warnAPKPageSize(filepath.Join(dir, "app", "build", "outputs", "apk", "release", "app-release.apk"))
 	out := c.path(filepath.Join(c.Out, "android"))
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return nil, err
@@ -674,6 +756,9 @@ func (s *devSession) buildAndroidDev(ctx context.Context, c, dc *Config, t *task
 		return "", fmt.Errorf("adb: %v", err)
 	}
 	abi := strings.TrimSpace(string(abiOut))
+	if !dc.Android.allows(abi) {
+		return "", fmt.Errorf("%s is %s, which android.abis leaves out", s.device.name, abi)
+	}
 	dir := c.path(filepath.Join(".mygo", "android"))
 	if err := tc.project(dir); err != nil {
 		return "", err
@@ -703,14 +788,16 @@ func (s *devSession) buildAndroidDev(ctx context.Context, c, dc *Config, t *task
 	s.androidHost = key
 	s.installedOn = s.device.id
 	t.set("building the APK (Gradle)")
-	if err := tc.gradle(ctx, c, dc, dir, opts.work, jniLibs, ":app:assembleDebug"); err != nil {
+	if err := tc.gradle(ctx, c, dc, dir, opts.work, jniLibs, true, ":app:assembleDebug"); err != nil {
 		return "", err
 	}
 	apk := filepath.Join(stage, dc.slug()+".apk")
-	data, err := os.ReadFile(filepath.Join(dir, "app", "build", "outputs", "apk", "debug", "app-debug.apk"))
+	built := filepath.Join(dir, "app", "build", "outputs", "apk", "debug", "app-debug.apk")
+	data, err := os.ReadFile(built)
 	if err != nil {
 		return "", err
 	}
+	warnAPKPageSize(built)
 	if err := os.MkdirAll(apk, 0o755); err != nil {
 		return "", err
 	}
@@ -739,8 +826,10 @@ func (s *devSession) launchAndroid(dc *Config, app string, env []string) (*exec.
 	if out, err := adb(s.device.id, "shell", "am start -W -n "+dc.Identifier+"/dev.mygo.MyGoActivity --es mygo.env '"+quoted+"'").CombinedOutput(); err != nil {
 		return nil, nil, fmt.Errorf("adb am start: %v\n%s", err, bytes.TrimSpace(out))
 	}
-	// The app's log: what it writes (the tag mygo) and its crashes.
-	cmd := adb(s.device.id, "logcat", "-v", "raw", "-s", "mygo:V", "AndroidRuntime:E", "DEBUG:V")
+	// The app's log: what it writes (the tag mygo) and its crashes: the Go
+	// runtime's report of a panic (Go), Java's (AndroidRuntime) and native
+	// code's (DEBUG). androidLog reads it.
+	cmd := adb(s.device.id, "logcat", "-v", "tag", "-s", "mygo:V", "Go:V", "AndroidRuntime:E", "DEBUG:V")
 	serial, id := s.device.id, dc.Identifier
 	return cmd, func() { adb(serial, "shell", "am", "force-stop", id).Run() }, nil
 }
@@ -889,4 +978,63 @@ func lanAddress() (string, error) {
 	}
 	defer conn.Close()
 	return conn.LocalAddr().(*net.UDPAddr).IP.String(), nil
+}
+
+// androidLog reads the lines of logcat -v tag ("E/mygo: text") for the
+// console: their text, each line the app wrote once. The Go runtime writes
+// what it prints, as panics and println, both to the system's log (the tag
+// Go) and to the standard error, which the app's library sends there too
+// (the tag mygo), unless the app ends first, as a panic does. Of a line
+// both tags have, the second is dropped.
+type androidLog struct {
+	unmatched [2]map[string]int // by tag (0 Go, 1 mygo): lines the other has not had
+	order     [2][]string       // the oldest first, to forget beyond androidLogMemory
+}
+
+// androidLogMemory is how many lines of a tag androidLog waits for the
+// other to have.
+const androidLogMemory = 256
+
+// line returns the text of a line of logcat's and whether to show it.
+func (a *androidLog) line(l string) (string, bool) {
+	head, text, ok := strings.Cut(l, ": ")
+	if !ok && strings.HasSuffix(l, ":") { // an empty line, whose space logcat may trim
+		head, ok = l[:len(l)-1], true
+	}
+	if !ok || len(head) < 3 || head[1] != '/' {
+		return l, true
+	}
+	var tag int
+	switch strings.TrimSpace(head[2:]) {
+	case "Go":
+		tag = 0
+	case "mygo":
+		tag = 1
+	default:
+		return text, true
+	}
+	other := 1 - tag
+	if a.unmatched[other][text] > 0 {
+		a.forget(other, text)
+		return text, false
+	}
+	if a.unmatched[tag] == nil {
+		a.unmatched[tag] = map[string]int{}
+	}
+	a.unmatched[tag][text]++
+	a.order[tag] = append(a.order[tag], text)
+	if len(a.order[tag]) > androidLogMemory {
+		a.forget(tag, a.order[tag][0])
+	}
+	return text, true
+}
+
+// forget drops the oldest of tag's unmatched lines that are text.
+func (a *androidLog) forget(tag int, text string) {
+	if a.unmatched[tag][text]--; a.unmatched[tag][text] <= 0 {
+		delete(a.unmatched[tag], text)
+	}
+	if i := slices.Index(a.order[tag], text); i >= 0 {
+		a.order[tag] = slices.Delete(a.order[tag], i, i+1)
+	}
 }

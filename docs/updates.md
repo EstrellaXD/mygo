@@ -222,8 +222,8 @@ mygo.Use(updater.Plugin)
 ```
 
 Its page describes the "Check for Updates…" menu item, its options, the
-preferences it keeps, its languages, and `native.Plugin`, the same window
-in native UI for apps that show no web page.
+preferences it keeps and its languages. The window is drawn in native UI,
+so it shows the same in apps of web pages and of native UI.
 
 ## Your own update UI
 
@@ -273,12 +273,47 @@ func checkForUpdates(ctx context.Context) {
   that no version installed stay, such as the data a portable copy keeps
   next to it, and so does the executable the app runs from. An app built
   before MyGo wrote the list has none, so its first update removes
-  nothing.
+  nothing. On Windows, when the installer's entry in Settings > Apps is
+  the app's folder, it shows the new version.
 - `Enabled` reports whether the app can update itself: it was built with
   updates, and it can write where it is installed. Development builds
   cannot, and `Check` returns `mygo.ErrUpdatesDisabled` in them.
 - `Check` and `Install` go through the proxy of the system's settings,
   or of `HTTPS_PROXY` when it is set (see [proxies](native.md#proxies)).
+  They follow a redirect only to HTTPS, and not past ten.
+- An archive unpacks inside the app's folder alone, through links of its
+  own too, and to at most 8 GB; anything else stops the update and the
+  app stays as it is.
+
+## Your own HTTP client
+
+An app behind a corporate proxy, with CA roots of its own, or with a
+`RoundTripper` that applies its own policy gives the updater its client
+with `mygo.Updater.SetHTTPClient`. The feed of mygo.config.ts and the
+files it names are then fetched through it, the update window's and
+`Check` and `Install`'s alike:
+
+```go
+transport := netproxy.Transport().Clone() // keeps the system's proxy
+transport.TLSClientConfig = &tls.Config{RootCAs: companyRoots}
+mygo.Updater.SetHTTPClient(&http.Client{Transport: transport})
+```
+
+- It applies to the requests that start after it, from any goroutine,
+  the download of an `Update` that `Check` already returned included.
+  `nil` restores the default client.
+- The client replaces the default's proxy: build its transport from
+  `netproxy.Transport().Clone()` to keep it.
+- The updater keeps its rules over the client: HTTPS only (but from the
+  loopback interface), redirects to HTTPS only, before and after the
+  client's own `CheckRedirect`, and its own deadlines. `Client.Timeout`
+  is ignored, as it would end the download of a large archive.
+- It takes a copy of the client, so changing it later changes nothing.
+  Its `Transport` and `Jar` must be safe for concurrent use.
+- An update source ([below](#your-own-update-service)) makes its own
+  requests: the client does not apply to it.
+- It is not available in builds for browsers (`GOOS=js`), which have no
+  updater.
 
 ## Your own update service
 

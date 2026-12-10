@@ -53,7 +53,13 @@ A `MenuItem` has:
   macOS puts that column after the menu's longest label (and subtitle,
   where that follows it), and draws the badges in a monospaced-digit font,
   so a measure keeps its width as its digits change. The column moves when
-  a label, a badge or the visibility of an item changes. `BadgeShape` draws
+  a label, a badge or the visibility of an item changes. A menu whose items
+  keep it open and whose badges all have a background and a right (or
+  unset) alignment is the exception: each badge sits at its own row's
+  trailing edge, and the menu is as wide as its widest row's label and
+  badge side by side rather than the widest label plus the widest badge. A
+  text badge, or an alignment of left or center, keeps the shared column
+  and the menu uses the sum. `BadgeShape` draws
   a background behind the badge: `BadgeShapeSquare` on any macOS item, and
   `BadgeShapeRounded` or `BadgeShapePill` on `KeepOpen` items (other items
   show a square for any shape). `BadgeColor` (a CSS color) is the
@@ -114,8 +120,8 @@ template serves every platform.
 The items of the editing roles, in menu bars and popups alike, are enabled
 only while the focus can act on them, as in other apps: in
 [native UI](ui/README.md), Cut and Copy with text selected, Undo with
-something to undo, Paste in a text input, all of them for an element that
-takes its input (`HandleInput`), and on macOS a role whose key a
+something to undo, Paste in a text input, those an element's `TextClient`
+or `TextInputClient` enables with its `Command`, and on macOS a role whose key a
 [shortcut](ui/input.md) of the focus or the window takes.
 On macOS the menus holding them ask the focus: a page's web view enables
 them, and the Speech items, as WebKit does, and native UI, which does not
@@ -205,7 +211,7 @@ their colors, as for `ui.Icon`:
 //go:embed icons/trash.svg
 var trashSVG []byte
 
-var trash = ui.MustParseSVG(trashSVG) // ui.Icon(c, trash) in the window
+var trash = ui.MustParseSVG(trashSVG) // ui.Icon(trash) in the window
 
 trashIcon, err := mygo.NewMenuIconSVG(trash, true)
 ```
@@ -234,9 +240,9 @@ The context menus of native UI take the same icons, with
   items of the menu bar itself show no icon.
 - **Linux** shows icons in the items of menu bars' menus and context
   menus (GTK); the items of the menu bar itself show none. A tray icon's
-  menu is drawn by the panel, which gets the icons over DBusMenu
-  (`icon-data`): GNOME Shell's AppIndicator extension and KDE Plasma
-  show them, other panels may not.
+  menu is drawn by the panel, which gets the icons over dbusmenu
+  (`icon-data`): GNOME Shell's AppIndicator extension, KDE Plasma and
+  waybar show them, other panels may not.
 
 ## The menu bar
 
@@ -498,6 +504,13 @@ taskbar's overflow, at the pointer. To show a menu only on right-click while kee
 primary clicks available, set the menu in `OnRightClick`, call
 `PopUpMenu`, then clear it with `SetMenu(nil)` when the call returns.
 
+`Tray.Bounds` is where the icon is on screen. On macOS it is the status
+item's frame; on Linux it is always empty, as panels never say where
+their icons are; on Windows it is empty for an icon the user keeps in
+the notification area's overflow while that flyout is closed. An empty
+`Bounds` does not mean the icon is gone: when Explorer restarts, MyGo adds
+every icon again, so an app never needs to rebuild its tray.
+
 A tray icon does not keep the app running: the app quits when its last
 window closes ([Quitting](app.md#quitting)). To close a window to the
 tray, hide it instead, which keeps the window and the app. A quit, as the
@@ -518,17 +531,21 @@ win.OnClose(func(e *mygo.CloseEvent) {
 tray.OnClick(win.Show)
 ```
 
-On Linux tray icons use AppIndicator, which needs
-`libayatana-appindicator3`: they show a menu, and an icon with an `OnClick`
-listener answers activation (with a release of the library that has the
-`activate` signal; older ones report no clicks), which GNOME's AppIndicator extension sends on
-a double click and which opens the menu on a single one after the double
-click time. `NewTray` returns an error without the library. Template tray
-icons are white while the desktop prefers dark, with their alpha kept,
-and redraw when the settings portal's color scheme changes. `Tray.Dark`
-reads that desktop preference, independent of `Theme.SetSource`; without
-a portal it returns false. AppIndicator cannot report the panel's own
-theme, which can differ from the desktop's.
+On Linux tray icons are StatusNotifierItems, which MyGo serves over
+D-Bus itself, with no library to install: KDE Plasma, GNOME's
+AppIndicator extension, waybar, quickshell and the other panels of the
+spec show them, and the icon appears whenever the panel does, after the
+app too. They show a menu, and an icon with an `OnClick` listener answers
+activation: most panels send it on a click, and GNOME's AppIndicator
+extension on a double click, opening the menu on a single one after the
+double click time. An icon without an `OnClick` listener opens its menu
+on a click. A desktop without a panel of the spec, as GNOME without the
+extension, shows no tray icons. Template tray icons are white while the
+desktop prefers dark, with their alpha kept, and redraw when the settings
+portal's color scheme changes. `Tray.Dark` reads that desktop preference,
+independent of `Theme.SetSource`; without a portal it returns false.
+Panels do not report their own theme, which can differ from the
+desktop's.
 
 Apps that live in the menu bar usually drop their Dock icon on macOS:
 
@@ -540,8 +557,9 @@ For an icon that opens a window of native UI, see
 [the menu bar example](https://github.com/egoist/mygo/tree/main/examples/menubar-native).
 It leaves the tray menu unset on macOS and Windows, uses `OnClick` to
 toggle a frameless window positioned with `Tray.Bounds`, and hides it on
-`OnBlur` or Escape. On Linux, an AppIndicator menu item opens the same
-window.
+`OnBlur` or Escape. On Linux, where panels tell no icon's bounds, the
+icon toggles the window centered on the screen, and its menu, which the
+panel opens on a right click, opens it too.
 
 ## Accelerators
 

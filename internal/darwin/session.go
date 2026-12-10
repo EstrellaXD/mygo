@@ -27,6 +27,9 @@ var inMemoryOnce sync.Once
 // memory until the app quits on older systems, an ephemeral one
 // +nonPersistentDataStore.
 func (a appController) NewDataStore(opts platform.DataStoreOptions) (platform.DataStore, error) {
+	if !webViewBuilt {
+		return nil, errBuiltWithoutWebView
+	}
 	s := &dataStore{}
 	withPool(func() {
 		cls := class("WKWebsiteDataStore")
@@ -97,6 +100,10 @@ func websiteDataTypes(types platform.SiteData) id {
 
 // removeData removes the data of types from store, whatever its age.
 func (a appController) removeData(store platform.DataStore, types platform.SiteData, done func(error)) {
+	if !webViewBuilt {
+		done(errBuiltWithoutWebView)
+		return
+	}
 	withPool(func() {
 		blk := newBlock(func(_ objc.Block) { a.b.runOnMain(func() { done(nil) }) })
 		send(websiteDataStore(store), "removeDataOfTypes:modifiedSince:completionHandler:", uintptr(websiteDataTypes(types)), uintptr(send(class("NSDate"), "distantPast")), uintptr(blk))

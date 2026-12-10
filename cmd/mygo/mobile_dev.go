@@ -79,6 +79,12 @@ func (s *devSession) buildAndLaunchMobile(ctx context.Context, t *task, running 
 	if err != nil {
 		return nil, sum, err
 	}
+	switch s.device.platform {
+	case "android":
+		c = c.forAndroid()
+	case "ios":
+		c = c.forIOS()
+	}
 	dc := devConfig(c)
 	dir := filepath.Join(s.root, ".mygo", "dev", s.device.platform)
 	work := filepath.Join(dir, "work")
@@ -339,8 +345,19 @@ func (s *devSession) launchMobile(dc *Config, app string) (*devProcess, error) {
 		// The lines of the app's, without the system's noise about it.
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 4096), 1<<20)
+		var logcat *androidLog
+		if s.device.platform == "android" {
+			logcat = &androidLog{}
+		}
 		for sc.Scan() {
-			if l := sc.Text(); !mobileNoise(l, dc.Identifier) {
+			l := sc.Text()
+			if logcat != nil {
+				var show bool
+				if l, show = logcat.line(l); !show {
+					continue
+				}
+			}
+			if !mobileNoise(l, dc.Identifier) {
 				io.WriteString(out, l+"\n")
 			}
 		}

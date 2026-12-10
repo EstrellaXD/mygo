@@ -35,6 +35,7 @@ class WireWriter {
     fun string(v: String) = bytes(v.toByteArray(Charsets.UTF_8))
     fun strings(v: List<String>) { uvarint(v.size.toLong()); for (s in v) string(s) }
     fun floats(v: DoubleArray) { uvarint(v.size.toLong()); for (f in v) float(f) }
+    fun bools(v: BooleanArray) { uvarint(v.size.toLong()); for (b in v) bool(b) }
     fun toByteArray(): ByteArray = buf.copyOf(size)
 }
 
@@ -83,6 +84,10 @@ class WireReader(private val buf: ByteArray) {
     fun floats(): DoubleArray {
         val n = minOf(uvarint().toInt(), (buf.size - at) / 8).coerceAtLeast(0)
         return DoubleArray(n) { float() }
+    }
+    fun bools(): BooleanArray {
+        val n = minOf(uvarint().toInt(), buf.size - at).coerceAtLeast(0)
+        return BooleanArray(n) { bool() }
     }
 }
 
@@ -197,6 +202,8 @@ class CreateWindowCall(
     @JvmField var autoplay: Boolean = false,
     @JvmField var swipeNavigation: Boolean = false,
     @JvmField var pinchZoom: Boolean = false,
+    @JvmField var noBackgroundThrottling: Boolean = false,
+    @JvmField var scrollToContainer: Boolean = false,
     @JvmField var parent: Long = 0L,
     @JvmField var viewType: String = "",
     @JvmField var viewArgs: String = "",
@@ -216,6 +223,8 @@ class CreateWindowCall(
         autoplay = r.bool()
         swipeNavigation = r.bool()
         pinchZoom = r.bool()
+        noBackgroundThrottling = r.bool()
+        scrollToContainer = r.bool()
         parent = r.int()
         viewType = r.string()
         viewArgs = r.string()
@@ -369,12 +378,14 @@ class PushWindowCall(
     @JvmField var child: Long = 0L,
     @JvmField var title: String = "",
     @JvmField var animated: Boolean = false,
+    @JvmField var hideTabs: Boolean = false,
 ) {
     constructor(r: WireReader) : this() {
         parent = r.int()
         child = r.int()
         title = r.string()
         animated = r.bool()
+        hideTabs = r.bool()
     }
 }
 
@@ -392,11 +403,13 @@ class SetStackCall(
     @JvmField var id: Long = 0L,
     @JvmField var titles: List<String> = emptyList(),
     @JvmField var keys: List<String> = emptyList(),
+    @JvmField var hideTabs: BooleanArray = BooleanArray(0),
 ) {
     constructor(r: WireReader) : this() {
         id = r.int()
         titles = r.strings()
         keys = r.strings()
+        hideTabs = r.bools()
     }
 }
 
@@ -735,6 +748,7 @@ class NotifyCall(
     @JvmField var body: String = "",
     @JvmField var group: String = "",
     @JvmField var silent: Boolean = false,
+    @JvmField var level: Long = 0L,
 ) {
     constructor(r: WireReader) : this() {
         req = r.int()
@@ -744,6 +758,7 @@ class NotifyCall(
         body = r.string()
         group = r.string()
         silent = r.bool()
+        level = r.int()
     }
 }
 
@@ -1042,6 +1057,14 @@ class ShowMenuCall(
     }
 }
 
+class HideMenuCall(
+    @JvmField var id: Long = 0L,
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+    }
+}
+
 class SetBackAvailableCall(
     @JvmField var id: Long = 0L,
     @JvmField var on: Boolean = false,
@@ -1158,6 +1181,38 @@ class TextAdvancesReply(
     }
 }
 
+class MeasureTextRunCall(
+    @JvmField var family: String = "",
+    @JvmField var size: Double = 0.0,
+    @JvmField var weight: Long = 0L,
+    @JvmField var italic: Boolean = false,
+    @JvmField var noKern: Boolean = false,
+    @JvmField var text: String = "",
+    @JvmField var start: Long = 0L,
+    @JvmField var end: Long = 0L,
+    @JvmField var rtl: Boolean = false,
+) {
+    constructor(r: WireReader) : this() {
+        family = r.string()
+        size = r.float()
+        weight = r.int()
+        italic = r.bool()
+        noKern = r.bool()
+        text = r.string()
+        start = r.int()
+        end = r.int()
+        rtl = r.bool()
+    }
+}
+
+class MeasureTextRunReply(
+    @JvmField var width: Double = 0.0,
+) {
+    fun encode(w: WireWriter) {
+        w.float(width)
+    }
+}
+
 class DrawTextCall(
     @JvmField var family: String = "",
     @JvmField var size: Double = 0.0,
@@ -1166,6 +1221,9 @@ class DrawTextCall(
     @JvmField var text: String = "",
     @JvmField var scale: Double = 0.0,
     @JvmField var dx: Double = 0.0,
+    @JvmField var start: Long = 0L,
+    @JvmField var end: Long = 0L,
+    @JvmField var rtl: Boolean = false,
 ) {
     constructor(r: WireReader) : this() {
         family = r.string()
@@ -1175,6 +1233,9 @@ class DrawTextCall(
         text = r.string()
         scale = r.float()
         dx = r.float()
+        start = r.int()
+        end = r.int()
+        rtl = r.bool()
     }
 }
 
@@ -1226,6 +1287,72 @@ class SetFrameRateCall(
     }
 }
 
+class SetTabTitleCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var index: Long = 0L,
+    @JvmField var title: String = "",
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        index = r.int()
+        title = r.string()
+    }
+}
+
+class PresentSheetCall(
+    @JvmField var parent: Long = 0L,
+    @JvmField var child: Long = 0L,
+    @JvmField var detents: DoubleArray = DoubleArray(0),
+    @JvmField var noGrabber: Boolean = false,
+    @JvmField var noDismiss: Boolean = false,
+    @JvmField var cornerRadius: Double = 0.0,
+    @JvmField var undimmedUpTo: Double = 0.0,
+    @JvmField var animated: Boolean = false,
+) {
+    constructor(r: WireReader) : this() {
+        parent = r.int()
+        child = r.int()
+        detents = r.floats()
+        noGrabber = r.bool()
+        noDismiss = r.bool()
+        cornerRadius = r.float()
+        undimmedUpTo = r.float()
+        animated = r.bool()
+    }
+}
+
+class DismissSheetCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var animated: Boolean = false,
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        animated = r.bool()
+    }
+}
+
+class SetSheetDetentCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var index: Long = 0L,
+    @JvmField var animated: Boolean = false,
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        index = r.int()
+        animated = r.bool()
+    }
+}
+
+class SetTitleScrollCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var y: Double = 0.0,
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        y = r.float()
+    }
+}
+
 /** The calls Go makes of the host, on the UI thread. */
 interface HostCalls {
     /** the app's bundle and the system's settings, asked once at start */
@@ -1263,7 +1390,7 @@ interface HostCalls {
     /** shows Child over Parent in Parent's stack, under a bar with its Title and a back button */
     fun pushWindow(c: PushWindowCall)
     fun popWindow(c: PopWindowCall)
-    /** a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming */
+    /** a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming */
     fun setStack(c: SetStackCall): SetStackReply
     /** the surface shows the page of the stack's last screen, after SetStack or StackPopped */
     fun stackShown(c: StackShownCall)
@@ -1344,6 +1471,8 @@ interface HostCalls {
     fun announce(c: AnnounceCall)
     /** the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll); TextCommand answers */
     fun showMenu(c: ShowMenuCall)
+    /** takes the edit menu of ShowMenu away */
+    fun hideMenu(c: HideMenuCall)
     /** whether the content takes the system's back */
     fun setBackAvailable(c: SetBackAvailableCall)
     /** the system's magnifier of what is at a point */
@@ -1355,12 +1484,24 @@ interface HostCalls {
     fun measureText(c: MeasureTextCall): MeasureTextReply
     /** the advance of each UTF-16 unit of Text laid out as a whole (getTextRunAdvances) */
     fun textAdvances(c: TextAdvancesCall): TextAdvancesReply
-    /** draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color */
+    /** how wide Text's UTF-16 units [Start, End) are laid out within the whole of Text, right to left if RTL, as a TextView measures a span (getRunAdvance) */
+    fun measureTextRun(c: MeasureTextRunCall): MeasureTextRunReply
+    /** draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color. When End > 0, only its UTF-16 units [Start, End), laid out within the whole, right to left if RTL (drawTextRun), from the pen at their left */
     fun drawText(c: DrawTextCall): DrawTextReply
     /** adds a font file under Family, or its own family when empty */
     fun registerFont(c: RegisterFontCall): RegisterFontReply
     /** how many Frames a second come from now on while they follow each other, a whole fraction of the display's rate, or 0 for the display's own (platform.FrameRateSurface) */
     fun setFrameRate(c: SetFrameRateCall)
+    /** a tab's title, which the bar shows */
+    fun setTabTitle(c: SetTabTitleCall)
+    /** shows Child modally over Parent as a native sheet, resting at Detents (fractions in (0, 1], opening at Detents[0]) */
+    fun presentSheet(c: PresentSheetCall)
+    /** takes a window presented as a native sheet away; SheetDismissed answers */
+    fun dismissSheet(c: DismissSheetCall)
+    /** moves a presented sheet to Detents[Index] */
+    fun setSheetDetent(c: SetSheetDetentCall)
+    /** updates the host navigation bar's scroll offset for large title collapse */
+    fun setTitleScroll(c: SetTitleScrollCall)
 }
 
 /** Runs a call on h and encodes its reply, null for a call not waited for. */
@@ -1445,15 +1586,22 @@ fun dispatchCall(h: HostCalls, buf: ByteArray): ByteArray? {
         75 -> h.accessibilityChanged(AccessibilityChangedCall(r))
         76 -> h.announce(AnnounceCall(r))
         77 -> h.showMenu(ShowMenuCall(r))
-        78 -> h.setBackAvailable(SetBackAvailableCall(r))
-        79 -> h.showMagnifier(ShowMagnifierCall(r))
-        80 -> h.hideMagnifier(HideMagnifierCall(r))
-        81 -> { h.textMetrics(TextMetricsCall(r)).encode(w); return w.toByteArray() }
-        82 -> { h.measureText(MeasureTextCall(r)).encode(w); return w.toByteArray() }
-        83 -> { h.textAdvances(TextAdvancesCall(r)).encode(w); return w.toByteArray() }
-        84 -> { h.drawText(DrawTextCall(r)).encode(w); return w.toByteArray() }
-        85 -> { h.registerFont(RegisterFontCall(r)).encode(w); return w.toByteArray() }
-        86 -> h.setFrameRate(SetFrameRateCall(r))
+        78 -> h.hideMenu(HideMenuCall(r))
+        79 -> h.setBackAvailable(SetBackAvailableCall(r))
+        80 -> h.showMagnifier(ShowMagnifierCall(r))
+        81 -> h.hideMagnifier(HideMagnifierCall(r))
+        82 -> { h.textMetrics(TextMetricsCall(r)).encode(w); return w.toByteArray() }
+        83 -> { h.measureText(MeasureTextCall(r)).encode(w); return w.toByteArray() }
+        84 -> { h.textAdvances(TextAdvancesCall(r)).encode(w); return w.toByteArray() }
+        85 -> { h.measureTextRun(MeasureTextRunCall(r)).encode(w); return w.toByteArray() }
+        86 -> { h.drawText(DrawTextCall(r)).encode(w); return w.toByteArray() }
+        87 -> { h.registerFont(RegisterFontCall(r)).encode(w); return w.toByteArray() }
+        88 -> h.setFrameRate(SetFrameRateCall(r))
+        89 -> h.setTabTitle(SetTabTitleCall(r))
+        90 -> h.presentSheet(PresentSheetCall(r))
+        91 -> h.dismissSheet(DismissSheetCall(r))
+        92 -> h.setSheetDetent(SetSheetDetentCall(r))
+        93 -> h.setTitleScroll(SetTitleScrollCall(r))
     }
     return null
 }
@@ -1968,6 +2116,31 @@ object Event {
         w.string(action)
         return w.toByteArray()
     }
+    /** the sheet left the screen: dragged away, tapped outside, back, or DismissSheet */
+    @JvmStatic fun sheetDismissed(id: Long): ByteArray {
+        val w = WireWriter()
+        w.uvarint(63)
+        w.int(id)
+        return w.toByteArray()
+    }
+    /** the user moved a sheet to Detents[Index] */
+    @JvmStatic fun sheetDetent(id: Long, index: Long): ByteArray {
+        val w = WireWriter()
+        w.uvarint(64)
+        w.int(id)
+        w.int(index)
+        return w.toByteArray()
+    }
+    /** whether the content of window ID takes a vertical finger drag at (X, Y) in direction DY (> 0 down, < 0 up) */
+    @JvmStatic fun scrollsAt(id: Long, x: Double, y: Double, dy: Double): ByteArray {
+        val w = WireWriter()
+        w.uvarint(65)
+        w.int(id)
+        w.float(x)
+        w.float(y)
+        w.float(dy)
+        return w.toByteArray()
+    }
 }
 
 class BackgroundReply() {
@@ -2136,5 +2309,13 @@ class AccessibilityActionReply(
 ) {
     constructor(r: WireReader) : this() {
         handled = r.bool()
+    }
+}
+
+class ScrollsAtReply(
+    @JvmField var taken: Boolean = false,
+) {
+    constructor(r: WireReader) : this() {
+        taken = r.bool()
     }
 }
