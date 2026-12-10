@@ -22,7 +22,8 @@ Usage:
 Commands:
 
 	init [dir]           create a new project (Go + TypeScript frontend built with Vite)
-	install-skills [dir] install or update the bundled MyGo agent skills
+	skills [get <name>]  list the guides for agents, or print one
+	install-skills [dir] install or update the mygo-skills agent skill
 	vet [dir]            run Go vet and check the native UI
 	migrate-ui [dir]     rewrite native UI of before 1.0 toward 1.0 (-write to apply)
 	generate             write the typed TypeScript client for bound Go services,
@@ -68,6 +69,8 @@ func main() {
 	switch cmd {
 	case "init":
 		err = runInit(args)
+	case "skills":
+		err = runSkills(args)
 	case "install-skills":
 		err = runInstallSkills(args)
 	case "vet":

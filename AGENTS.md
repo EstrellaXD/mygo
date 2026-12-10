@@ -91,6 +91,7 @@ go run ./examples/loading                  # loading.dev's 29 indicators (plugin
 go run ./examples/permissionflow           # the system's permissions, asked for and guided to (plugins/permissionflow)
 go run ./examples/render                   # a video of native UI, drawn on the GPU (plugins/render); -preview plays it in a window
 go run ./plugins/automation/cmd/mygo-automation skills   # the automation CLI's guide, for agents driving an app
+go run ./cmd/mygo skills                  # the guides for agents the CLI serves to apps (cmd/mygo/skills)
 go run ./examples/sf-symbols               # the system's SF Symbols on macOS (plugins/sfsymbols)
 go run ./cmd/mygo native build -target host examples/rust-native  # build a package's Rust/Zig library for go run and go test (cargo)
 go run ./cmd/mygo native build ./pkg       # its libraries for every platform, into mygo-plugin.json, ready to publish
@@ -172,7 +173,8 @@ Windows GUI tests need Windows with the WebView2 Runtime (a GitHub Actions
   `surface.Automate`, which it sets. Its command line client for agents,
   `mygo-automation` (`plugins/automation/cmd/mygo-automation`, the code
   in `internal/automationcli`), uses the socket alone and Go's standard
-  library; keep its embedded `SKILL.md` true to its commands.
+  library; keep its embedded `SKILL.md` true to its commands, and its copy
+  that `mygo skills` serves (`cmd/mygo/skills/automation`) the same.
   The location, imagepicker, camera, videoplayer, biometrics, sensors and
   push plugins are for phones, with Swift and Kotlin beside the Go, which
   their `mygo-plugin.json`'s `mobile` names: they reach it with

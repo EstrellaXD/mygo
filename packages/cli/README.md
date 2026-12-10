@@ -18,7 +18,7 @@ In a project that depends on mygo-cli, `bunx mygo <command>` runs its
 `mygo`. Or install it globally with `npm install -g mygo-cli`. The commands
 are those of the CLI installed with Go
 (`go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.10`): `init`, `dev`,
-`build`, `generate`, `install-skills`, `keygen` and `doctor`. Building apps
+`build`, `generate`, `skills`, `install-skills`, `keygen` and `doctor`. Building apps
 still needs [Go](https://go.dev/dl/), which compiles them.
 
 Outside such a project, run `bunx mygo-cli` or `npx mygo-cli` rather than

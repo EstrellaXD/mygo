@@ -59,9 +59,11 @@ icon. The module has the CLI as a [tool](https://go.dev/doc/modules/managing-dep
 so `go tool mygo dev` and `go tool mygo build` run the version it pins,
 without Bun. See [native UI](getting-started.md#native-ui).
 
-Both templates include the `mygo-maintenance` agent skill in
-`.agents/skills/mygo-maintenance/`, with guidance on element lifetimes,
-stable identity, threading, and testing when maintaining the app.
+Both templates include the `mygo-skills` agent skill in
+`.agents/skills/mygo-skills/`, which has agents load MyGo's guidance from
+the CLI the project pins ([mygo skills](#mygo-skills)): maintaining the
+app (element lifetimes, stable identity, threading, testing, upgrades),
+native modules, and driving the running app.
 
 | Flag | |
 |---|---|
@@ -70,22 +72,36 @@ stable identity, threading, and testing when maintaining the app.
 | `-module` | the Go module path (default: the directory's name) |
 | `-mygo` | a checkout of MyGo to use, through a `replace` directive, instead of the released module; the scripts then run the checkout's CLI with `go run`; run `bun install && bun run build` in the checkout first, for the web template |
 
+## mygo skills
+
+```sh
+mygo skills
+mygo skills get <name>
+```
+
+Lists the guides for agents this version of the CLI carries, each with
+when to use it, or prints one: `automation` (drive a running app, the
+guide of `mygo-automation`), `maintenance` (maintain a MyGo app: element
+lifetimes, stable identity, threading, testing, upgrades) and
+`native-modules` (write and change native modules). The project's
+`mygo-skills` skill tells agents to run it with the CLI the project pins,
+`go tool mygo skills` or `go run github.com/egoist/mygo/cmd/mygo skills`
+in the module, so the guidance follows the app's MyGo version without
+copies to refresh.
+
 ## mygo install-skills
 
 ```sh
 mygo install-skills [dir]
 ```
 
-Installs or updates the agent skills bundled with the CLI version you run
-in an existing project's `.agents/skills/`. The directory defaults to the
-current directory; no project configuration, Go build, or frontend tools
-are needed. New projects receive these skills through `mygo init` too.
-
-The command overwrites bundled files such as
-`mygo-maintenance/SKILL.md` and `mygo-maintenance/agents/openai.yaml`,
-including local edits to those files. Other skills and extra custom files
-are preserved. Upgrade the CLI, then run the command again to refresh its
-guidance.
+Installs or updates the `mygo-skills` skill in an existing project's
+`.agents/skills/`, and removes the copies of the `mygo-maintenance` and
+`mygo-native-modules` guides that earlier versions installed, which
+`mygo skills` serves now. The directory defaults to the current directory;
+no project configuration, Go build, or frontend tools are needed. New
+projects receive the skill through `mygo init` too. Other skills and extra
+custom files are kept.
 
 ## mygo vet
 
