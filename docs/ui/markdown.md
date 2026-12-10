@@ -336,6 +336,19 @@ opts.CodeBlock = func(b *markdown.CodeBlockView) {
 }
 ```
 
+Code is indented with tabs of four columns, as in editors; a hook sets
+`b.TabSize` before it makes the block for other stops, as for a
+language written with two:
+
+```go
+opts.CodeBlock = func(b *markdown.CodeBlockView) {
+	if b.Language == "js" {
+		b.TabSize = 2
+	}
+	markdown.DefaultCodeBlock(b)
+}
+```
+
 `SourceLine` is the line of the view's source a block starts on, from 1:
 its opening fence, or indented code's first line. Line k of a fenced
 block's code is line `SourceLine()+k` of the source, so a block shown as

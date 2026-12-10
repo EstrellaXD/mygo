@@ -209,6 +209,17 @@ opts.CodeBlock = func(b *markdown.CodeBlockView) {
 }
 ```
 
+代码以四列宽的制表符缩进，与编辑器一致；钩子可在生成代码块之前设置 `b.TabSize`，使用其他制表位，例如以两列缩进的语言：
+
+```go
+opts.CodeBlock = func(b *markdown.CodeBlockView) {
+	if b.Language == "js" {
+		b.TabSize = 2
+	}
+	markdown.DefaultCodeBlock(b)
+}
+```
+
 `SourceLine` 是代码块在视图源文本中开始的行，从 1 开始：它的起始围栏，或缩进代码的第一行。围栏代码块中代码的第 k 行是源文本的第 `SourceLine()+k` 行，因此把代码块显示为其中 Markdown 的视图时，可以把那个视图的任务按它们在源文本中的行交给外层视图的 `OnTask`：
 
 ```go
