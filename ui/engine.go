@@ -1256,7 +1256,7 @@ func (e *engine) setTheme(t *Theme) {
 		if text {
 			bits |= dirtyText | dirtyLayout
 		}
-		if t.DisableAutoDimming != old.DisableAutoDimming {
+		if t.DisableAutoDimming != old.DisableAutoDimming || t.disabledOpacity() != old.disabledOpacity() {
 			// The opacity of what is disabled follows it (dimDisabled).
 			for i := 1; i < len(e.nodes); i++ {
 				if e.nodes[i].flags&(flagDisabled|flagRemoved) == flagDisabled {
@@ -1574,9 +1574,9 @@ func (el Element) Label[V StringValue](v V) Element {
 // Disabled turns the element off while v is true, with what is inside
 // it: they take no input and no focus, assistive technology reads them
 // as disabled, and their Disabled styles apply. The element shows at half
-// its opacity with what is inside it, unless its Disabled style sets an
-// opacity, DimDisabled(false) keeps it, or the theme's
-// DisableAutoDimming.
+// its opacity (the theme's DisabledOpacity) with what is inside it,
+// unless its Disabled style sets an opacity, DimDisabled(false) keeps it,
+// or the theme's DisableAutoDimming.
 func (el Element) Disabled[V BoolValue](v V) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e

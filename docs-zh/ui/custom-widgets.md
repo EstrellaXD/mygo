@@ -133,7 +133,7 @@ knob.Draw(func(p *ui.Painter, r ui.Rect) {
 
 以自己的外观（如边框）代替焦点环来表示键盘焦点的控件，关闭焦点环，并在样式中给出 `FocusVisible` 样式：`.FocusRing(false).Style(s.FocusVisible(s.BorderColor(s.Palette.Focus)))`。
 
-禁用的元素连同其内部的元素以一半的不透明度显示，除非它的 `Disabled` 样式自己设置了不透明度（主题的 `DisableAutoDimming` 对所有元素关闭这一点）；它内部的元素也被禁用，并应用它们的 `Disabled` 样式。`DimDisabled(false)` 让它保持不透明，供以自己的外观表示禁用的控件使用。
+禁用的元素连同其内部的元素以一半的不透明度显示（或主题的 `DisabledOpacity` 给出的比例，例如设计系统的 0.64），除非它的 `Disabled` 样式自己设置了不透明度（主题的 `DisableAutoDimming` 对所有元素关闭这一点）；它内部的元素也被禁用，并应用它们的 `Disabled` 样式。`DimDisabled(false)` 让它保持不透明，供以自己的外观表示禁用的控件使用。
 
 ## 无外观的基础
 

@@ -187,9 +187,10 @@ A widget that shows the keyboard's focus with a look of its own in place
 of a ring, as a border, turns the ring off and gives its style a
 `s.FocusVisible` style: `.FocusRing(false).Style(s.FocusVisible(s.BorderColor(s.Palette.Focus)))`.
 
-A disabled element shows at half its opacity with what is inside it,
-unless its `Disabled` style sets an opacity of its own (the theme's
-`DisableAutoDimming` turns this off for all); what is inside it is
+A disabled element shows at half its opacity with what is inside it, or
+the share its theme's `DisabledOpacity` gives (0.64, say, for a design
+system's), unless its `Disabled` style sets an opacity of its own (the
+theme's `DisableAutoDimming` turns this off for all); what is inside it is
 disabled too, and its `Disabled` styles apply. `DimDisabled(false)` keeps
 it opaque, for a widget that shows it is
 disabled with a look of its own: its drawing reads `p.Disabled()`, true
