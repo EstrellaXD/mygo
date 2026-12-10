@@ -89,6 +89,16 @@ shows it whole), smoothly with an `Animation`:
 row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, Animation: &ui.Smooth})
 ```
 
+`NearestContainer` scrolls only the innermost container around the
+element, as the web's `container: "nearest"` does, so a search panel can
+reveal a match without moving the page around it. The containers around
+it stay where they are, even when the innermost one has nothing to
+scroll, and may still clip the element:
+
+```go
+hit.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, NearestContainer: true})
+```
+
 ## Scrolling from code
 
 `Element.ScrollTo(x, y)` scrolls a scroll container to `(x, y)` in its

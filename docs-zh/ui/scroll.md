@@ -57,6 +57,12 @@ list.ScrollTo(0, s.Start, ui.Smooth) // back to the top
 row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, Animation: &ui.Smooth})
 ```
 
+`NearestContainer` 只滚动元素外层最内侧的滚动容器，与 Web 的 `container: "nearest"` 一样，因此搜索面板可以显示匹配项，而不移动它外面的页面。外层容器保持原位，即使最内层容器没有可滚动的内容也是如此，并且外层容器仍可能裁剪该元素：
+
+```go
+hit.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, NearestContainer: true})
+```
+
 ## 用代码滚动
 
 `Element.ScrollTo(x, y)` 把滚动容器滚动到其内容中的 `(x, y)`：立即滚动，或在给定动画时平滑滚动，期间的帧只做绘制。滚轮、手指或另一次 `ScrollTo` 会接管进行中的滚动；桌面要求减少动效时，立即滚动：
