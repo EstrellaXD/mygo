@@ -195,6 +195,10 @@ single line with `ui.Font` (`Family`, `Size`, `Weight`, `Italic`,
 `Features`, `Lang`, `Thicken`, `Antialiased`) and returns `[]ui.Glyph` in
 visual order (`Cluster`, `Runes`, `X`, `Advance`, `RTL`). Adjust each
 glyph's `X` and paint with `p.Glyphs(glyphs, x, baselineY, color)`.
+`p.GlyphShadow(glyphs, x, baselineY, color, dx, dy, blur, shadow)`,
+painted before them, casts their shadow as `ui.TextShadow` casts text's;
+call it once per shadow, the last first, for several, as CSS's
+`text-shadow`.
 `font.Metrics()` returns `Ascent`, `Descent` and `LineGap`; `p.Scale()`
 returns device pixels per DIP. `ui.Shape` does not cache its output, so
 keep the slice when painting across frames.
