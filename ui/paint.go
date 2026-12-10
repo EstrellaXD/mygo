@@ -1343,6 +1343,9 @@ func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt fu
 	gw := p.wide(c.Alpha(p.opacity), style.Color{}, style.Color{})
 	base, baseShade, baseWide := gc, shade, gw
 	lcd := p.lcd()
+	if len(l.Lines) > 0 {
+		gs.settle(sys, (y+l.Lines[0].Baseline)*s+gs.dy)
+	}
 	if colorAt == nil {
 		var culls int
 		p.s.Glyphs, culls = sys.AppendGlyphs(p.s.Glyphs, l, x, y, s, gs.dx, gs.dy, p.clip.Y, p.clip.Y+p.clip.H, shade, lcd, gs.hint(), gc, gw)

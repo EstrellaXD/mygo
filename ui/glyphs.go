@@ -104,6 +104,7 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c style.Color) {
 	s := gs.scale
 	shade := text.ShadeOf(c.R, c.G, c.B)
 	gc := sceneColor(c.Alpha(p.opacity))
+	gs.settle(sys, y*s+gs.dy)
 	baseline := sys.Baseline(y*s + gs.dy)
 	start := int32(len(p.s.Glyphs))
 	left, right := p.clip.X*s, (p.clip.X+p.clip.W)*s

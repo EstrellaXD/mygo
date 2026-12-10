@@ -99,6 +99,9 @@ func (p *Painter) textShadows(l *text.Layout, x, y float32, look *glyphLook) {
 	// At the scale its glyphs rasterize at (glyphSpace).
 	gs := p.glyphSpace(l, x, y)
 	s := gs.scale
+	if len(l.Lines) > 0 {
+		gs.settle(p.e.text, (y+l.Lines[0].Baseline)*s+gs.dy)
+	}
 	start := int32(len(p.s.Glyphs))
 	for li := range l.Lines {
 		line := &l.Lines[li]
@@ -141,6 +144,9 @@ func (p *Painter) textStrokes(l *text.Layout, x, y float32, look *glyphLook) {
 	// At the scale its glyphs rasterize at (glyphSpace).
 	gs := p.glyphSpace(l, x, y)
 	s := gs.scale
+	if len(l.Lines) > 0 {
+		gs.settle(p.e.text, (y+l.Lines[0].Baseline)*s+gs.dy)
+	}
 	start := int32(len(p.s.Glyphs))
 	for li := range l.Lines {
 		line := &l.Lines[li]
