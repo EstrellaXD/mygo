@@ -1148,6 +1148,22 @@ func (p *Painter) InsetShadow(r Rect, radius, x, y, blur, spread float32, c styl
 	p.insetShadow(r, [4]float32{radius, radius, radius, radius}, [4]float32{}, style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c, Inset: true})
 }
 
+// ShadowRadii paints the shadow of r with each corner rounded by its
+// radius, from the top left clockwise, as Shadow paints that of one
+// radius: the shadow of a box styled s.Radius(tl, tr, br, bl).
+func (p *Painter) ShadowRadii(r Rect, radii [4]float32, x, y, blur, spread float32, c style.Color) {
+	p.boxShadow(r, radii, p.pixelRadii(radii), style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c})
+}
+
+// InsetShadowRadii paints an inner shadow of r with each corner rounded
+// by its radius, from the top left clockwise, as InsetShadow paints that
+// of one radius, within a border along its edges border DIPs wide (0 for
+// none), as Border draws one: inside the border's inner edge and corners,
+// as an element with that border and an inset shadow paints it.
+func (p *Painter) InsetShadowRadii(r Rect, radii [4]float32, border, x, y, blur, spread float32, c style.Color) {
+	p.insetShadow(r, radii, [4]float32{border, border, border, border}, style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c, Inset: true})
+}
+
 // boxShadow paints the shadow sh of box, rounded by radii in DIPs,
 // outside box, as CSS's box-shadow does.
 func (p *Painter) boxShadow(box Rect, radii, pr [4]float32, sh style.BoxShadow) {
