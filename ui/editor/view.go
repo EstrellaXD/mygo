@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/text/unicode/bidi"
 )
 
 // view shows the lines of a Buffer: it keeps the display model in step
@@ -554,8 +555,9 @@ func (v *view) setAlign(a style.Alignment, width float32) {
 // alignedIndent returns where row starts once placed in the room of the
 // view: its indent, and in the middle or at the end the room its text
 // leaves, the spaces it ends with not counted, as a word processor does.
-// It returns the width of row that the line's width counts too: without
-// those spaces when the row is placed, which then hang past the room.
+// It returns the width of row that the line's width counts too: when the
+// row is placed, those spaces hang past the room by up to two characters,
+// and more of them widen the line so that a caret after them shows.
 func (v *view) alignedIndent(l *lineLayout, row *rowLayout) (float32, float32) {
 	if v.align != style.Center && v.align != style.End {
 		return row.indent, row.width
@@ -568,19 +570,21 @@ func (v *view) alignedIndent(l *lineLayout, row *rowLayout) (float32, float32) {
 	if end < row.to {
 		w -= v.runsWidth(l.disp, l.faces, end, row.to)
 	}
+	shown := max(w, row.width-2*v.charWidth)
 	room := v.alignWidth - row.indent - w
 	if room <= 0 {
-		return row.indent, w
+		return row.indent, shown
 	}
 	if v.align == style.Center {
 		room = float32(math.Round(float64(room / 2)))
 	}
-	return row.indent + room, w
+	return row.indent + room, shown
 }
 
 // justify widens the spaces between the words of row so that its last
 // word ends at the end of the room. The spaces it starts and ends with
-// keep their width; a row with one word stays as it is.
+// keep their width; a row with one word, or with right-to-left text,
+// whose carets do not follow its bytes, stays as it is.
 func (v *view) justify(l *lineLayout, row *rowLayout) {
 	from, to := row.from, row.to
 	for from < to && l.disp[from] == ' ' {
@@ -588,6 +592,9 @@ func (v *view) justify(l *lineLayout, row *rowLayout) {
 	}
 	for to > from && l.disp[to-1] == ' ' {
 		to--
+	}
+	if hasRTL(l.disp[from:to]) {
+		return
 	}
 	n := strings.Count(l.disp[from:to], " ")
 	if n == 0 {
@@ -603,6 +610,18 @@ func (v *view) justify(l *lineLayout, row *rowLayout) {
 	}
 	row.gap, row.gapFrom, row.gapTo = room/float32(n), from, to
 	row.width += room
+}
+
+func hasRTL(s string) bool {
+	for _, r := range s {
+		if r < 0x590 {
+			continue
+		}
+		if p, _ := bidi.LookupRune(r); p.Class() == bidi.R || p.Class() == bidi.AL {
+			return true
+		}
+	}
+	return false
 }
 
 // spaced returns the layout of piece p of row r as it paints: with its

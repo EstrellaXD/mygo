@@ -42,7 +42,8 @@ type State struct {
 	// WrapColumn columns when narrower: Start (the default), Center or
 	// End, as a word processor aligns paragraphs; SpaceBetween justifies
 	// them, widening the spaces between the words of each row of a
-	// wrapped line but its last. The spaces a row ends with do not count.
+	// wrapped line but its last, and not of a row with right-to-left
+	// text. The spaces a row ends with do not count.
 	// A row wider than the room stays at the start. Indent guides do not
 	// show while the text is not at the start.
 	TextAlign style.Alignment
