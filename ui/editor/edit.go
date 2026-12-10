@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"hash/maphash"
 	"slices"
 	"strings"
 	"unicode"
@@ -482,8 +483,13 @@ func (ed *editor) copy(cut bool) {
 		}
 		text.WriteString(p)
 	}
-	lastClip = clipboard{text: text.String(), pieces: pieces, lines: whole}
-	ed.writeClipboard(lastClip.text)
+	clip := text.String()
+	lens := make([]int, len(pieces))
+	for i, p := range pieces {
+		lens[i] = len(p)
+	}
+	lastClip = clipboard{size: len(clip), sum: maphash.String(clipSeed, clip), pieces: lens, lines: whole}
+	ed.writeClipboard(clip)
 	if cut && !ed.o.readOnly {
 		ed.apply(edits, editOther, nil)
 	}
@@ -503,10 +509,11 @@ func (ed *editor) paste(text string, splitLines bool) {
 	pieces := []string{text}
 	whole := []bool{false}
 	clip := lastClip
+	copied := clip.holds(text)
 	switch {
-	case clip.text == text && len(clip.pieces) == len(ed.sels):
-		pieces, whole = clip.pieces, clip.lines
-	case clip.text == text && !slices.Contains(clip.lines, false):
+	case copied && len(clip.pieces) == len(ed.sels):
+		pieces, whole = clip.split(text), clip.lines
+	case copied && !slices.Contains(clip.lines, false):
 		// Whole lines, from one caret or several: pasted as lines above
 		// each caret's, as Zed's.
 		whole = []bool{true}

@@ -741,6 +741,44 @@ func TestCodeEditorMultiCursorPaste(t *testing.T) {
 		dst.key(ui.Cmd, ui.KeyV)
 		dst.want("xa\nb|\nyc\nd|")
 	})
+
+	t.Run("selection-of-copied-text", func(t *testing.T) {
+		// A whole line copied, then the same text copied as a selection,
+		// pastes inline: the clipboard is what was copied last.
+		ct := newEditorTest(t, "", "o|ne\ntwo")
+		ct.key(ui.Cmd, ui.KeyC)
+		ct.st.Select(0, 4) // "one\n"
+		ct.key(ui.Cmd, ui.KeyC)
+		dst := newEditorTest(t, "", "a|b")
+		dst.tt.SetClipboard(ct.tt.Clipboard())
+		dst.key(ui.Cmd, ui.KeyV)
+		dst.want("aone\n|b")
+	})
+
+	t.Run("other-text-of-same-length", func(t *testing.T) {
+		// Text from elsewhere as long as what was copied pastes as itself.
+		src := newEditorTest(t, "", "o|ne\ntwo")
+		src.key(ui.Cmd, ui.KeyC)
+		dst := newEditorTest(t, "", "a|b")
+		dst.tt.SetClipboard("six\n")
+		dst.key(ui.Cmd, ui.KeyV)
+		dst.want("asix\n|b")
+	})
+
+	t.Run("large-whole-line", func(t *testing.T) {
+		big := strings.Repeat("x", 2<<20)
+		src := newEditorTest(t, "", "|"+big)
+		src.key(ui.Cmd, ui.KeyC)
+		if got := src.tt.Clipboard(); got != big+"\n" {
+			t.Fatalf("clipboard len = %d, want %d", len(got), len(big)+1)
+		}
+		dst := newEditorTest(t, "", "a|b")
+		dst.tt.SetClipboard(src.tt.Clipboard())
+		dst.key(ui.Cmd, ui.KeyV)
+		if got, want := written(t, dst.st.Buffer), big+"\nab"; got != want {
+			t.Fatalf("pasted %d bytes, want the line above: %d", len(got), len(want))
+		}
+	})
 }
 
 func TestCodeEditorComposition(t *testing.T) {
