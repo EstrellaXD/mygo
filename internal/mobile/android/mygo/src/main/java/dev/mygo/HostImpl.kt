@@ -693,6 +693,23 @@ object HostImpl : HostCalls {
         (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
     }
 
+    // keepRunning starts the short foreground service of Power.KeepRunning,
+    // which keeps the process running about 3 minutes in the background, or
+    // stops it. Android refuses to start one from the background: the hold
+    // then does nothing.
+    override fun keepRunning(c: KeepRunningCall) {
+        val intent = Intent(app, KeepRunningService::class.java)
+        if (!c.on) {
+            app.stopService(intent)
+            return
+        }
+        try {
+            app.startForegroundService(intent.putExtra(KeepRunningService.REASON, c.reason))
+        } catch (e: Exception) {
+            android.util.Log.w("mygo", "Power.KeepRunning: ${e.message}")
+        }
+    }
+
     override fun keepAwake(c: KeepAwakeCall) {
         val w = activity?.window ?: return
         if (c.on) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

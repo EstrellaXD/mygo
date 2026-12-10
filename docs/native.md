@@ -465,6 +465,15 @@ to Windows again, so an app that shows its window again is treated as
 Windows treats any other. Linux desktops do not slow an app out of sight,
 and do nothing for `KeepRunning`.
 
+Phones suspend an app soon after it leaves the screen, which drops the
+connection of an SSH session or a transfer the user just started.
+`KeepRunning` gives it time to finish there: on iOS a background task
+(`beginBackgroundTask`), about 30 seconds, ended before iOS suspends the
+app; on Android a short foreground service, about 3 minutes, whose
+notification shows the reason. Android starts one only while the app is
+in front, so hold it as the work starts. Work that can wait for the system
+belongs to the background plugin.
+
 On Linux, `OnLockScreen` is called when the screen saver starts,
 which usually locks the screen, and `IdleTime` is 0 on desktops that do not
 report it.

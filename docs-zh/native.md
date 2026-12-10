@@ -301,6 +301,8 @@ idle := mygo.Power.IdleTime() // since the last keyboard or mouse input
 
 macOS 会在一分钟内把没有任何窗口显示的应用——窗口被隐藏、最小化、被遮挡，或位于锁屏之后——置于 App Nap：它降低应用的优先级，合并计时器并限制 I/O，这会拖慢在后台提供网络服务、串流或同步的应用。托盘图标只要还显示在菜单栏上，就算作一个正在显示的窗口。`KeepRunning` 会在释放之前一直阻止 App Nap，并让计算机在空闲时仍能休眠，正如整天待在菜单栏里的应用所希望的那样；`KeepAwake` 也会阻止 App Nap，但同时让计算机保持唤醒。Windows 对看不见的进程也做类似的节流：EcoQoS 会放慢它的线程，在混合架构处理器上还会把它们移到能效核心上。`KeepRunning` 会在释放之前关掉这种节流，释放后再把节流交还给 Windows，于是重新显示窗口的应用会和其他应用一样由 Windows 决定。Linux 桌面不会放慢看不见的应用，对 `KeepRunning` 不做任何事。
 
+手机会在应用离开屏幕后不久把它挂起，这会断开用户刚开始的 SSH 会话或传输的连接。`KeepRunning` 在手机上给它时间完成：在 iOS 上是一个后台任务（`beginBackgroundTask`），约 30 秒，在 iOS 挂起应用之前结束；在 Android 上是一个短时前台服务，约 3 分钟，它的通知会显示原因。Android 只在应用位于前台时才会启动它，所以要在工作开始时持有它。可以等系统安排的工作属于 background 插件。
+
 在 Linux 上，`OnLockScreen` 会在屏幕保护程序启动时被调用（它通常会锁定屏幕）；在不上报空闲时间的桌面上，`IdleTime` 为 0。
 
 ## 正在播放和媒体键

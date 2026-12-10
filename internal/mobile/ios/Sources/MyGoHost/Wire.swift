@@ -760,6 +760,16 @@ public struct KeepAwakeCall {
     }
 }
 
+public struct KeepRunningCall {
+    public var on: Bool = false
+    public var reason: String = ""
+    public init() {}
+    init(_ r: inout WireReader) {
+        on = r.bool()
+        reason = r.string()
+    }
+}
+
 public struct NetworkStatusReply {
     public var online: Bool = false
     public var metered: Bool = false
@@ -1416,6 +1426,8 @@ public protocol HostCalls: AnyObject {
     func removeAllNotifications()
     /// keeps the screen on while the app shows
     func keepAwake(_ c: KeepAwakeCall)
+    /// keeps the app running a while in the background, for work the user started (Power.KeepRunning): iOS's background task, Android's short foreground service with Reason in its notification; On is false once the last hold is released
+    func keepRunning(_ c: KeepRunningCall)
     func networkStatus() -> NetworkStatusReply
     /// starts NetworkChanged
     func watchNetwork()
@@ -1658,117 +1670,120 @@ public func dispatchCall(_ h: HostCalls, _ buf: UnsafeRawBufferPointer) -> [UInt
         h.keepAwake(KeepAwakeCall(&r))
         return nil
     case 56:
+        h.keepRunning(KeepRunningCall(&r))
+        return nil
+    case 57:
         h.networkStatus().encode(&w)
         return w.buf
-    case 57:
+    case 58:
         h.watchNetwork()
         return nil
-    case 58:
+    case 59:
         h.battery().encode(&w)
         return w.buf
-    case 59:
+    case 60:
         h.setSystemBars(SetSystemBarsCall(&r))
         return nil
-    case 60:
+    case 61:
         h.setOrientations(SetOrientationsCall(&r))
         return nil
-    case 61:
+    case 62:
         h.share(ShareCall(&r))
         return nil
-    case 62:
+    case 63:
         h.saveFile(SaveFileCall(&r))
         return nil
-    case 63:
+    case 64:
         h.clipboardImage().encode(&w)
         return w.buf
-    case 64:
+    case 65:
         h.setClipboardImage(SetClipboardImageCall(&r))
         return nil
-    case 65:
+    case 66:
         h.popupMenu(PopupMenuCall(&r))
         return nil
-    case 66:
+    case 67:
         h.setBarItems(SetBarItemsCall(&r))
         return nil
-    case 67:
+    case 68:
         h.pluginCall(PluginCallCall(&r))
         return nil
-    case 68:
+    case 69:
         h.audioOpen(AudioOpenCall(&r)).encode(&w)
         return w.buf
-    case 69:
+    case 70:
         h.audioWrite(AudioWriteCall(&r)).encode(&w)
         return w.buf
-    case 70:
+    case 71:
         h.audioClose().encode(&w)
         return w.buf
-    case 71:
+    case 72:
         h.haptic(HapticCall(&r))
         return nil
-    case 72:
+    case 73:
         h.requestFrame(RequestFrameCall(&r))
         return nil
-    case 73:
+    case 74:
         h.setTextInput(SetTextInputCall(&r))
         return nil
-    case 74:
+    case 75:
         h.setCursor(SetCursorCall(&r))
         return nil
-    case 75:
+    case 76:
         h.accessibilityChanged(AccessibilityChangedCall(&r))
         return nil
-    case 76:
+    case 77:
         h.announce(AnnounceCall(&r))
         return nil
-    case 77:
+    case 78:
         h.showMenu(ShowMenuCall(&r))
         return nil
-    case 78:
+    case 79:
         h.hideMenu(HideMenuCall(&r))
         return nil
-    case 79:
+    case 80:
         h.setBackAvailable(SetBackAvailableCall(&r))
         return nil
-    case 80:
+    case 81:
         h.showMagnifier(ShowMagnifierCall(&r))
         return nil
-    case 81:
+    case 82:
         h.hideMagnifier(HideMagnifierCall(&r))
         return nil
-    case 82:
+    case 83:
         h.textMetrics(TextMetricsCall(&r)).encode(&w)
         return w.buf
-    case 83:
+    case 84:
         h.measureText(MeasureTextCall(&r)).encode(&w)
         return w.buf
-    case 84:
+    case 85:
         h.textAdvances(TextAdvancesCall(&r)).encode(&w)
         return w.buf
-    case 85:
+    case 86:
         h.measureTextRun(MeasureTextRunCall(&r)).encode(&w)
         return w.buf
-    case 86:
+    case 87:
         h.drawText(DrawTextCall(&r)).encode(&w)
         return w.buf
-    case 87:
+    case 88:
         h.registerFont(RegisterFontCall(&r)).encode(&w)
         return w.buf
-    case 88:
+    case 89:
         h.setFrameRate(SetFrameRateCall(&r))
         return nil
-    case 89:
+    case 90:
         h.setTabTitle(SetTabTitleCall(&r))
         return nil
-    case 90:
+    case 91:
         h.presentSheet(PresentSheetCall(&r))
         return nil
-    case 91:
+    case 92:
         h.dismissSheet(DismissSheetCall(&r))
         return nil
-    case 92:
+    case 93:
         h.setSheetDetent(SetSheetDetentCall(&r))
         return nil
-    case 93:
+    case 94:
         h.setTitleScroll(SetTitleScrollCall(&r))
         return nil
     default:

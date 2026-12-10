@@ -43,6 +43,8 @@ type Backend struct {
 
 	t      *transport
 	h      platform.AppHandler
+	// keepRunning counts the holds of Power.KeepRunning, main thread only.
+	keepRunning int
 	mainID uint64
 
 	// notify wakes the event loop: for events, Signal or Wake.

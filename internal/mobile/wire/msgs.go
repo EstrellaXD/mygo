@@ -59,44 +59,45 @@ const (
 	CallRemoveNotification     = 53
 	CallRemoveAllNotifications = 54
 	CallKeepAwake              = 55
-	CallNetworkStatus          = 56
-	CallWatchNetwork           = 57
-	CallBattery                = 58
-	CallSetSystemBars          = 59
-	CallSetOrientations        = 60
-	CallShare                  = 61
-	CallSaveFile               = 62
-	CallClipboardImage         = 63
-	CallSetClipboardImage      = 64
-	CallPopupMenu              = 65
-	CallSetBarItems            = 66
-	CallPluginCall             = 67
-	CallAudioOpen              = 68
-	CallAudioWrite             = 69
-	CallAudioClose             = 70
-	CallHaptic                 = 71
-	CallRequestFrame           = 72
-	CallSetTextInput           = 73
-	CallSetCursor              = 74
-	CallAccessibilityChanged   = 75
-	CallAnnounce               = 76
-	CallShowMenu               = 77
-	CallHideMenu               = 78
-	CallSetBackAvailable       = 79
-	CallShowMagnifier          = 80
-	CallHideMagnifier          = 81
-	CallTextMetrics            = 82
-	CallMeasureText            = 83
-	CallTextAdvances           = 84
-	CallMeasureTextRun         = 85
-	CallDrawText               = 86
-	CallRegisterFont           = 87
-	CallSetFrameRate           = 88
-	CallSetTabTitle            = 89
-	CallPresentSheet           = 90
-	CallDismissSheet           = 91
-	CallSetSheetDetent         = 92
-	CallSetTitleScroll         = 93
+	CallKeepRunning            = 56
+	CallNetworkStatus          = 57
+	CallWatchNetwork           = 58
+	CallBattery                = 59
+	CallSetSystemBars          = 60
+	CallSetOrientations        = 61
+	CallShare                  = 62
+	CallSaveFile               = 63
+	CallClipboardImage         = 64
+	CallSetClipboardImage      = 65
+	CallPopupMenu              = 66
+	CallSetBarItems            = 67
+	CallPluginCall             = 68
+	CallAudioOpen              = 69
+	CallAudioWrite             = 70
+	CallAudioClose             = 71
+	CallHaptic                 = 72
+	CallRequestFrame           = 73
+	CallSetTextInput           = 74
+	CallSetCursor              = 75
+	CallAccessibilityChanged   = 76
+	CallAnnounce               = 77
+	CallShowMenu               = 78
+	CallHideMenu               = 79
+	CallSetBackAvailable       = 80
+	CallShowMagnifier          = 81
+	CallHideMagnifier          = 82
+	CallTextMetrics            = 83
+	CallMeasureText            = 84
+	CallTextAdvances           = 85
+	CallMeasureTextRun         = 86
+	CallDrawText               = 87
+	CallRegisterFont           = 88
+	CallSetFrameRate           = 89
+	CallSetTabTitle            = 90
+	CallPresentSheet           = 91
+	CallDismissSheet           = 92
+	CallSetSheetDetent         = 93
+	CallSetTitleScroll         = 94
 )
 
 // Numbers of events.
@@ -1134,6 +1135,21 @@ func (m *KeepAwake) Encode(w *Writer) {
 
 // Wait reports whether the caller waits for the host to run it.
 func (*KeepAwake) Wait() bool { return false }
+
+// KeepRunning is keeps the app running a while in the background, for work the user started (Power.KeepRunning): iOS's background task, Android's short foreground service with Reason in its notification; On is false once the last hold is released.
+type KeepRunning struct {
+	On     bool
+	Reason string
+}
+
+func (m *KeepRunning) Encode(w *Writer) {
+	w.Uvarint(CallKeepRunning)
+	w.Bool(m.On)
+	w.String(m.Reason)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*KeepRunning) Wait() bool { return false }
 
 type NetworkStatus struct {
 }
