@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestTextAlignPlacesRowsInTheRoom(t *testing.T) {
@@ -13,8 +14,9 @@ func TestTextAlignPlacesRowsInTheRoom(t *testing.T) {
 	doc := short + "\n" + long + "\n\n" + strings.Repeat("x", 400)
 	text := strings.TrimRight(short, " ")
 	empty := len(short) + 1 + len(long) + 1
+	var st *State
 	mount := func(a style.Alignment, wrap bool) (*editor, func(int) float32) {
-		st := &State{Buffer: NewBuffer(doc), TextAlign: a, SoftWrap: wrap}
+		st = &State{Buffer: NewBuffer(doc), TextAlign: a, SoftWrap: wrap}
 		tt := newTester(func() { View(st).Style(fillStyle) }, 600, 400)
 		tt.Frame()
 		return &st.ed, func(off int) float32 {
@@ -40,6 +42,11 @@ func TestTextAlignPlacesRowsInTheRoom(t *testing.T) {
 	if off := ed.offsetAt(x(4)+1, ed.rowTop(0)+1); off != 4 {
 		t.Errorf("Center: a click on the caret at 4 gives %d", off)
 	}
+	if r, ok := st.Rect(0); !ok {
+		t.Error("Center: no rectangle of the first character")
+	} else if off, over := st.OffsetAt(ui.Point{X: r.X - 40, Y: r.Y + r.H/2}); over {
+		t.Errorf("Center: the blank before the text is over the text, at %d", off)
+	}
 	if got := x(empty); abs32(got-room/2) > 1 {
 		t.Errorf("Center: the caret of an empty line is at %v, not in the middle of %v", got, room/2)
 	}
@@ -56,6 +63,29 @@ func TestTextAlignPlacesRowsInTheRoom(t *testing.T) {
 		if end := r.indent + r.width - ed.view.runsWidth(l.disp, l.faces, r.to-1, r.to); abs32(end-room) > 1 {
 			t.Errorf("End: row %d of the wrapped line ends at %v, not at %v", i, end, room)
 		}
+	}
+
+	ed, x = mount(style.SpaceBetween, true)
+	at := len(short) + 1
+	l = ed.view.line(1)
+	for i, r := range l.rows {
+		start, end := x(at+r.from), x(at+len(strings.TrimRight(long[:r.to], " ")))
+		if i == len(l.rows)-1 {
+			if r.gap != 0 || start != 0 || end >= room-1 {
+				t.Errorf("Justify: the last row is at %v to %v, not at the start", start, end)
+			}
+			continue
+		}
+		if start != r.indent || abs32(end-room) > 1 {
+			t.Errorf("Justify: row %d is at %v to %v, not from %v to %v", i, start, end, r.indent, room)
+		}
+	}
+	that := at + strings.Index(long, "that")
+	if off := ed.offsetAt(x(that)+1, ed.rowTop(1)+1); off != that || x(that) <= x(that-1) {
+		t.Errorf("Justify: a click on the caret at %d gives %d", that, off)
+	}
+	if x(0) != 0 || x(empty) != 0 {
+		t.Errorf("Justify: lines of one row start at %v and %v", x(0), x(empty))
 	}
 
 	if _, x := mount(style.End, false); x(empty+1) != 0 || abs32(x(len(text))-room) > 1 {

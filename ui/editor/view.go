@@ -184,6 +184,20 @@ type rowLayout struct {
 	indent   float32
 	pieces   []rowPiece
 	width    float32
+	// gap is the room a justified row adds after each space between
+	// gapFrom and gapTo, the displayed bytes from its first word to the
+	// end of its last.
+	gap            float32
+	gapFrom, gapTo int
+}
+
+// gapsBefore returns the room the justified row r adds before displayed
+// byte d: gap for each space between its words before d.
+func (r *rowLayout) gapsBefore(s string, d int) float32 {
+	if r.gap == 0 || d <= r.gapFrom {
+		return 0
+	}
+	return r.gap * float32(strings.Count(s[r.gapFrom:min(d, r.gapTo)], " "))
 }
 
 type rowPiece struct {
@@ -192,6 +206,9 @@ type rowPiece struct {
 	l        *text.Layout
 	ascii    bool
 	width    float32
+	// spaced is l with its glyphs moved by the gaps of a justified row,
+	// as it paints.
+	spaced *text.Layout
 }
 
 const pieceBytes = 2048
@@ -519,9 +536,10 @@ func (v *view) setWrap(on bool, width float32) {
 }
 
 // setAlign places the rows of lines at the start, in the middle or at the
-// end of width; another alignment is Start.
+// end of width, or justifies them (SpaceBetween); another alignment is
+// Start.
 func (v *view) setAlign(a style.Alignment, width float32) {
-	if a != style.Center && a != style.End {
+	if a != style.Center && a != style.End && a != style.SpaceBetween {
 		a, width = style.Start, 0
 	}
 	width = float32(math.Floor(float64(width)))
@@ -530,6 +548,7 @@ func (v *view) setAlign(a style.Alignment, width float32) {
 	}
 	v.align, v.alignWidth = a, width
 	v.lines.m = nil
+	v.measured.reset()
 }
 
 // alignedIndent returns where row starts once placed in the room of the
@@ -555,6 +574,64 @@ func (v *view) alignedIndent(l *lineLayout, row *rowLayout) float32 {
 		room = float32(math.Round(float64(room / 2)))
 	}
 	return row.indent + room
+}
+
+// justify widens the spaces between the words of row so that its last
+// word ends at the end of the room. The spaces it starts and ends with
+// keep their width; a row with one word stays as it is.
+func (v *view) justify(l *lineLayout, row *rowLayout) {
+	from, to := row.from, row.to
+	for from < to && l.disp[from] == ' ' {
+		from++
+	}
+	for to > from && l.disp[to-1] == ' ' {
+		to--
+	}
+	n := strings.Count(l.disp[from:to], " ")
+	if n == 0 {
+		return
+	}
+	w := row.width
+	if to < row.to {
+		w -= v.runsWidth(l.disp, l.faces, to, row.to)
+	}
+	room := v.alignWidth - row.indent - w
+	if room <= 0 {
+		return
+	}
+	row.gap, row.gapFrom, row.gapTo = room/float32(n), from, to
+	row.width += room
+}
+
+// spaced returns the layout of piece p of row r as it paints: with its
+// glyphs moved by the gaps of the row when it is justified.
+func (v *view) spaced(l *lineLayout, r *rowLayout, p *rowPiece) *text.Layout {
+	lay := v.piece(l, p)
+	if r.gap == 0 {
+		return lay
+	}
+	if p.spaced != nil {
+		return p.spaced
+	}
+	var bytesOf []int
+	if !p.ascii {
+		bytesOf = runeBytes(l.disp[p.from:p.to])
+	}
+	out := *lay
+	out.Lines = slices.Clone(lay.Lines)
+	for i := range out.Lines {
+		gs := slices.Clone(out.Lines[i].Glyphs)
+		for k := range gs {
+			d := p.from + gs[k].Cluster
+			if bytesOf != nil && gs[k].Cluster < len(bytesOf) {
+				d = p.from + bytesOf[gs[k].Cluster]
+			}
+			gs[k].X += r.gapsBefore(l.disp, d) - r.gapsBefore(l.disp, p.from)
+		}
+		out.Lines[i].Glyphs = gs
+	}
+	p.spaced = &out
+	return p.spaced
 }
 
 // setBuffer shows another buffer.
@@ -1294,7 +1371,12 @@ func (v *view) layoutRows(l *lineLayout) {
 		}
 		// The rows of a wrapped line are shaped as they show, not all
 		// of a long line's at once, but those wrapBreaks shaped to fit.
-		v.shapeRow(l, &row, len(breaks) > 0, fit)
+		// A row is placed by its width, which only shaping gives
+		// exactly: the rows of an aligned line are shaped at once.
+		v.shapeRow(l, &row, len(breaks) > 0 && v.align == style.Start, fit)
+		if v.align == style.SpaceBetween && i < len(breaks) {
+			v.justify(l, &row)
+		}
 		row.indent = v.alignedIndent(l, &row)
 		l.rows = append(l.rows, row)
 		l.width = max(l.width, row.indent+row.width)
@@ -1674,7 +1756,7 @@ func (v *view) xOf(l *lineLayout, r *rowLayout, d int) float32 {
 				idx = utf8.RuneCountInString(l.disp[p.from:d])
 			}
 			x, _, _ := lay.Caret(idx)
-			return r.indent + p.x + x
+			return r.indent + p.x + x + r.gapsBefore(l.disp, d)
 		}
 	}
 	return r.indent
@@ -1683,19 +1765,23 @@ func (v *view) xOf(l *lineLayout, r *rowLayout, d int) float32 {
 // dispAt returns the displayed byte in row r nearest to x, from the row's
 // start.
 func (v *view) dispAt(l *lineLayout, r *rowLayout, x float32) int {
-	x -= r.indent
 	d := r.from
-	for i := range r.pieces {
-		p := &r.pieces[i]
-		if x < p.x+p.width || i == len(r.pieces)-1 {
-			lay := v.piece(l, p)
-			idx := lay.IndexAt(x-p.x, 0)
-			if p.ascii {
-				d = min(p.from+idx, p.to)
-			} else {
-				d = p.from + byteOfRune(l.disp[p.from:p.to], idx)
+	if r.gap > 0 {
+		d = v.spacedDispAt(l, r, x)
+	} else {
+		x -= r.indent
+		for i := range r.pieces {
+			p := &r.pieces[i]
+			if x < p.x+p.width || i == len(r.pieces)-1 {
+				lay := v.piece(l, p)
+				idx := lay.IndexAt(x-p.x, 0)
+				if p.ascii {
+					d = min(p.from+idx, p.to)
+				} else {
+					d = p.from + byteOfRune(l.disp[p.from:p.to], idx)
+				}
+				break
 			}
-			break
 		}
 	}
 	// The end of a row a line wraps after is the start of the next, where
@@ -1712,6 +1798,27 @@ func (v *view) dispAt(l *lineLayout, r *rowLayout, x float32) int {
 		}
 	}
 	return d
+}
+
+// spacedDispAt returns the displayed byte of the justified row r nearest
+// to x, from the row's start: the caret positions of a row only grow
+// along it, so it looks them up by halves.
+func (v *view) spacedDispAt(l *lineLayout, r *rowLayout, x float32) int {
+	at := []int{}
+	for i, c := range l.disp[r.from:r.to] {
+		if !extends(c) {
+			at = append(at, r.from+i)
+		}
+	}
+	at = append(at, r.to)
+	k := sort.Search(len(at), func(k int) bool { return v.xOf(l, r, at[k]) >= x })
+	if k == len(at) {
+		return r.to
+	}
+	if k > 0 && x-v.xOf(l, r, at[k-1]) < v.xOf(l, r, at[k])-x {
+		k--
+	}
+	return at[k]
 }
 
 // byteOfRune returns the byte of s rune i starts at.
@@ -1816,11 +1923,11 @@ func (v *view) paintRow(p *ui.Painter, l *lineLayout, r *rowLayout, x, y, minX, 
 	def := v.theme.Text
 	for pi := range r.pieces {
 		pc := &r.pieces[pi]
-		px := x + r.indent + pc.x
-		if px+pc.width < minX-64 || px > maxX+64 {
+		px := x + r.indent + pc.x + r.gapsBefore(l.disp, pc.from)
+		if px+pc.width+r.gapsBefore(l.disp, pc.to) < minX-64 || px > maxX+64 {
 			continue
 		}
-		lay := v.piece(l, pc)
+		lay := v.spaced(l, r, pc)
 		var bytesOf []int
 		if !pc.ascii {
 			bytesOf = runeBytes(l.disp[pc.from:pc.to])
@@ -1860,6 +1967,10 @@ func (v *view) rangeRects(l *lineLayout, r *rowLayout, a, b int, out []ui.Rect) 
 	}
 	if a == b {
 		return out
+	}
+	if r.gap > 0 {
+		x := v.xOf(l, r, a)
+		return append(out, ui.Rect{X: x, Y: 0, W: v.xOf(l, r, b) - x, H: l.rowHeight})
 	}
 	for pi := range r.pieces {
 		pc := &r.pieces[pi]

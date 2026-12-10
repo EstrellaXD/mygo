@@ -40,8 +40,11 @@ type State struct {
 	WrapColumn int
 	// TextAlign places the rows of lines in the editor's width, or in
 	// WrapColumn columns when narrower: Start (the default), Center or
-	// End, as a word processor aligns paragraphs. The spaces a row ends
-	// with do not count. A row wider than the room stays at the start.
+	// End, as a word processor aligns paragraphs; SpaceBetween justifies
+	// them, widening the spaces between the words of each row of a
+	// wrapped line but its last. The spaces a row ends with do not count.
+	// A row wider than the room stays at the start. Indent guides do not
+	// show while the text is not at the start.
 	TextAlign style.Alignment
 	// LineNumbers shows the numbers of lines in the gutter, absolute by
 	// default.
@@ -550,7 +553,7 @@ func (st *State) OffsetAt(p ui.Point) (int, bool) {
 		return 0, false
 	}
 	row := &l.rows[ri]
-	if cx > row.indent+row.width+v.charWidth/2 {
+	if cx > row.indent+row.width+v.charWidth/2 || cx < row.indent-v.charWidth/2 {
 		return 0, false
 	}
 	d := v.dispAt(l, row, cx)

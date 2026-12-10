@@ -145,8 +145,9 @@ func (ed *editor) paintRow(p *ui.Painter, box ui.Rect, line int) {
 		if line == 0 && ed.view.text.Len() == 0 && ed.o.placeholder != "" {
 			y := box.Y + float32(g.rows-g.top)
 			l := v.shaped.get(ed.o.placeholder, v.style)
-			row := rowLayout{pieces: []rowPiece{{to: len(ed.o.placeholder), l: l, ascii: isASCII(ed.o.placeholder), width: l.Width}}, to: len(ed.o.placeholder)}
+			row := rowLayout{pieces: []rowPiece{{to: len(ed.o.placeholder), l: l, ascii: isASCII(ed.o.placeholder), width: l.Width}}, to: len(ed.o.placeholder), width: l.Width}
 			cl := &lineLayout{disp: ed.o.placeholder}
+			row.indent = v.alignedIndent(cl, &row)
 			var cc runColors
 			muted := ed.theme.LineNumber
 			ed.paintText(p, cl, &row, box.X+ed.textX-ed.scrollX, y, &cc, func(int, style.Color) style.Color { return muted })
@@ -544,7 +545,7 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 				}
 			}
 		}
-		if ri == 0 && ed.o.indentGuides {
+		if ri == 0 && ed.o.indentGuides && v.align == style.Start {
 			ed.paintGuides(p, f, line, ox, y, len(l.rows))
 		}
 		if ri == 0 && ed.o.signs && st.sign != "" {
