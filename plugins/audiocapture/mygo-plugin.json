@@ -1,0 +1,7 @@
+{
+  "mobile": {
+    "id": "audiocapture",
+    "ios": {"sources": ["ios/*.swift"], "class": "AudioCapturePlugin"},
+    "android": {"sources": ["android/*.kt"], "class": "AudioCapturePlugin"}
+  }
+}
