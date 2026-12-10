@@ -131,14 +131,13 @@ func (p *popupBase) popup(role AccessRole, fn func(panel Element), place []Place
 		p.items, p.unsorted = p.items[:0], false
 		p.typed, p.rest, p.last = "", e.pointer, e.pointer
 		panel.Role(role).Focusable().OnKey(p.key)
-		if trig := p.trigger; trig != 0 && p.parent != nil {
+		if trig := p.trigger; trig != 0 && (p.parent != nil || role == RoleMenu) {
 			// A submenu is named to assistive technology by its item,
-			// unless the app names it.
+			// and a menu button's menu by the button, as ARIA's menu
+			// button pattern has it, unless the app names it.
 			panel.Access(func(n *platform.AccessNode) {
 				if n.Label == "" && e.n(trig).flags&flagRemoved == 0 {
-					if n.Label = e.x(trig).label; n.Label == "" {
-						n.Label = e.innerText(trig)
-					}
+					n.Label = e.accessName(trig)
 				}
 			})
 		}
