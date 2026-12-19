@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"golang.org/x/text/unicode/bidi"
 )
 
 // view shows the lines of a Buffer: it keeps the display model in step
@@ -710,12 +709,11 @@ func (v *view) justify(l *lineLayout, row *rowLayout) {
 	row.width += room
 }
 
+// hasRTL reports whether s has a letter of a right-to-left script, as
+// the text system tells a paragraph's direction.
 func hasRTL(s string) bool {
 	for _, r := range s {
-		if r < 0x590 {
-			continue
-		}
-		if p, _ := bidi.LookupRune(r); p.Class() == bidi.R || p.Class() == bidi.AL {
+		if r >= 0x590 && unicode.In(r, unicode.Hebrew, unicode.Arabic, unicode.Syriac, unicode.Thaana, unicode.Nko, unicode.Samaritan, unicode.Mandaic, unicode.Adlam) {
 			return true
 		}
 	}
