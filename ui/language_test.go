@@ -362,6 +362,11 @@ func TestTesterLocaleSaysCatalogs(t *testing.T) {
 	if !tt.HasExactText("Hello") || i18n.Locale() != "en" {
 		t.Errorf("the next Tester: %q in %q", tt.Texts(), i18n.Locale())
 	}
+	// It shows the language the one before was left in, as it sets it (#4096).
+	tt.SetLocale("de")
+	if !tt.HasExactText("Hallo") || !tt.HasExactText("3 Dinge") {
+		t.Errorf("the next Tester in German: %q", tt.Texts())
+	}
 }
 
 // Replacing messages of the active language in a catalog refreshes both

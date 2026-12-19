@@ -102,6 +102,24 @@ func pixbufFromPNG(png []byte) (ptr, error) {
 	return gObjectRef(pix), nil
 }
 
+// iconPixbuf returns a new pixbuf scaled down to at most box pixels on
+// either side, keeping its aspect, or 0 if the image cannot be read.
+func iconPixbuf(png []byte, box int) (pix ptr, w, h int32) {
+	pix, err := pixbufFromPNG(png)
+	if err != nil {
+		return 0, 0, 0
+	}
+	w, h = gdkPixbufGetWidth(pix), gdkPixbufGetHeight(pix)
+	if max(w, h) <= int32(box) {
+		return pix, w, h
+	}
+	fw, fh := platform.FitIcon(int(w), int(h), box)
+	const interpHyper = 3 // GDK_INTERP_HYPER, the finest when shrinking
+	scaled := gdkPixbufScaleSimple(pix, int32(fw), int32(fh), interpHyper)
+	gObjectUnref(pix)
+	return scaled, int32(fw), int32(fh)
+}
+
 func pngFromPixbuf(pix ptr) []byte {
 	var buf ptr
 	var size uintptr

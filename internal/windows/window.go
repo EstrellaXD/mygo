@@ -129,7 +129,19 @@ type window struct {
 	placement        platform.WebViewPlacement
 	pageAt           [2]float32
 	pageScale        [2]float32
-	corners          uintptr
+	// band is where the page of a web view with ScrollToContainer taller
+	// than tallestPage shows from, in pixels, as it last told; bandKept
+	// tells that bandScript keeps it at bandAsked, banding that it was
+	// asked and has not answered, bandWorld is the world bandScript told
+	// from, in the page shown, and bandGen counts the pages it told from,
+	// to drop an answer of the page before.
+	band      float32
+	bandAsked float32
+	banding   bool
+	bandKept  bool
+	bandWorld int
+	bandGen   int
+	corners   uintptr
 	// effect fades the page itself, where the placement says it does not
 	// show whole, which the clip visual's sub-tree is composed by.
 	effect         uintptr

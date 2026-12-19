@@ -140,7 +140,7 @@ type window struct {
 	// until a page commits.
 	tlsRetry      string
 	canceledLoads int
-	// icon is the window's own icon, set on X11 (SetIcon).
+	// icon is the window's own icon, nil for the app's.
 	icon []byte
 
 	// x, y are where the window's frame is, as X11 last told or the app
@@ -1146,9 +1146,7 @@ func (w *window) SetVisibleOnAllWorkspaces(v bool) {
 	xSetState(w.xid(), gtkWidgetGetMapped(w.win), "_NET_WM_STATE_STICKY", v)
 }
 
-// SetIcon sets the window's icon on X11 (_NET_WM_ICON). GTK 4 names icons
-// from the icon theme alone, and Wayland compositors take the app's from
-// its desktop entry.
+// SetIcon gives the window its own icon, or the app's again for nil.
 func (w *window) SetIcon(png []byte) error {
 	if png != nil {
 		if _, _, err := image.Decode(bytes.NewReader(png)); err != nil {
@@ -1156,29 +1154,63 @@ func (w *window) SetIcon(png []byte) error {
 		}
 	}
 	w.icon = png
-	if png == nil {
-		png = w.b.dockIcon
-	}
-	w.applyIcon(png)
+	w.applyIcon()
 	return nil
 }
 
-// applyIcon gives the X window an icon, or none.
-func (w *window) applyIcon(png []byte) {
-	id := w.xid()
-	if id == 0 || w.popover {
+// applyIcon runs when either icon changes and when GTK realizes the window.
+func (w *window) applyIcon() {
+	if w.popover || w.layer {
 		return
 	}
-	var img image.Image
-	if png != nil {
-		img, _, _ = image.Decode(bytes.NewReader(png))
+	png := cmpBytes(w.icon, w.b.dockIcon)
+	if w.b.onWayland {
+		if s := w.gdkSurface(); s != 0 {
+			setWaylandIcon(s, png)
+		}
+	} else if id := w.xid(); id != 0 {
+		var img image.Image
+		if png != nil {
+			img, _, _ = image.Decode(bytes.NewReader(png))
+		}
+		xSetIcon(id, img)
 	}
-	xSetIcon(id, img)
 }
 
-// applyX11Hints gives the X window what GTK 4 does not: its type, its
-// icon, the position it asks for and the size hints GDK has no field for,
-// as GDK realizes the window; hintsOnly sets only the size hints again.
+// GTK 4.20 and later send the icon over xdg-toplevel-icon-v1 when available.
+// An empty list restores the icon from the desktop entry.
+func setWaylandIcon(s ptr, png []byte) {
+	if png == nil {
+		gdkToplevelSetIconList(s, 0)
+		return
+	}
+	pix, w, h := iconPixbuf(png, 256)
+	if pix == 0 {
+		return
+	}
+	texture := gdkTextureNewForPixbuf(pix)
+	gObjectUnref(pix)
+	// A non-square buffer is a protocol error. Center the image on
+	// transparent pixels, with the stride of the whole square.
+	if w != h {
+		side := max(w, h)
+		stride := uintptr(side * 4)
+		x, y := (side-w)/2, (side-h)/2
+		pixels := make([]byte, (side*side+x)*4) // allow a full stride on the last row
+		gdkTextureDownload(texture, unsafe.Pointer(&pixels[(y*side+x)*4]), stride)
+		gObjectUnref(texture)
+		data := bytesOf(pixels[:side*side*4])
+		texture = gdkMemoryTextureNew(side, side, 0, data, stride) // premultiplied BGRA
+		gBytesUnref(data)
+	}
+	list := gListAppend(0, texture)
+	gdkToplevelSetIconList(s, list)
+	gListFree(list)
+	gObjectUnref(texture)
+}
+
+// applyX11Hints gives the X window its type, position and size hints
+// as GDK realizes it; hintsOnly sets only the size hints again.
 // GDK sets its own states, input hint and size hints anew as the window
 // maps, which x11Mapped follows.
 func (w *window) applyX11Hints(hintsOnly bool) {
@@ -1203,9 +1235,6 @@ func (w *window) applyX11Hints(hintsOnly bool) {
 	}
 	if o.Panel {
 		xSetMotifFunctions(id, mwmFuncResize|mwmFuncMove|mwmFuncClose)
-	}
-	if png := cmpBytes(w.icon, w.b.dockIcon); png != nil {
-		w.applyIcon(png)
 	}
 	if o.Center {
 		w.Center()
@@ -1895,6 +1924,9 @@ func initWindowCallbacks() {
 		}
 		w.insetsChanged() // the title bar GTK just made
 		w.applyX11Hints(false)
+		if w.icon != nil || w.b.dockIcon != nil {
+			w.applyIcon()
+		}
 		if w.shapesInput() {
 			w.applyInputShape()
 		}

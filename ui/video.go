@@ -1210,16 +1210,16 @@ func (b *Bitmap) Update(img image.Image) {
 // keeps for the next frame.
 func (b *Bitmap) showPicture(pic media.Picture) {
 	b.keepPixels()
+	before := b.displaySize()
 	img := b.img
 	if img.W != pic.W || img.H != pic.H || img.Surface == nil {
-		resized := b.w != pic.W || b.h != pic.H
 		img = scene.NewImageRGBA(pic.W, pic.H, nil)
 		b.img, b.w, b.h, b.levels = img, pic.W, pic.H, nil
-		if resized {
-			b.resized()
-		}
 	}
 	img.Surface = pic.Surface
+	if b.displaySize() != before {
+		b.resized()
+	}
 	if img.Pix != nil {
 		b.videoPix = img.Pix
 	}

@@ -1151,7 +1151,11 @@ gained one field, `SurfaceNative.Canvas`.
   sight at the caret (`SetTextInput`), has the keyboard: `keydown` and
   `keyup` are keys, by what they type (`key`) and else by where they are
   (`code`); `beforeinput` brings typed text, which it cancels so that the
-  textarea stays empty; composition events are the input method's. The
+  textarea stays empty; composition events are the input method's. A
+  composition the content ended as the focus left its input (a text
+  input commits it) the browser ends too, which it does only as the
+  textarea loses the focus: it loses it a moment, and what the browser
+  sends meanwhile is not the content's (`endComposition`). The
   browser keeps its defaults for keys that type, its own keys (F5, F11,
   F12) and those copying and pasting: the content copies on the key and
   the `copy` event that follows carries its text (the backend's
@@ -1255,11 +1259,17 @@ exclude `ios` and `android`, which their constraints otherwise include.
   app's at `https://<scheme>.localhost` (`schemehost.WebURLOf`, mapped back
   for the core), answered from `shouldInterceptRequest` with a stream Go
   writes. Android gives that no request's body, so a document-start script
-  (`Schemes.bodyScript`) puts the bodies of `fetch` and XHR to those hosts
-  aside through the host (`putBody`) and tags their requests with
-  `X-MyGo-Body`, which the host looks them up by; a form's post still
-  comes without one. The bridge posts through the host's JavaScript interface (`mygoAndroid`),
-  and document-start scripts come from androidx.webkit. Android starts a
+  (`Schemes.bodyScript`), only in the app's own pages, puts the bodies of
+  `fetch` and XHR to those hosts aside through the host and tags their
+  requests with `X-MyGo-Body`, which the host looks them up by, waiting for
+  a body that comes after its request; a form's post still comes without
+  one. Other sites keep the browser's own `fetch` and XHR: Google's
+  sign-in refuses a page where they were replaced (#4091). The bridge
+  posts to `mygoAndroid`, in every page, a web message listener of
+  androidx.webkit that tells the frame and origin of each message (see
+  "Trust"), or, on WebViews without one, a JavaScript interface; Eval's
+  results and the bodies go through it too, after a NUL (`Posted`).
+  Document-start scripts come from androidx.webkit. Android starts a
   page as it commits it (`onPageStarted`), when the core takes its URL to
   trust it, before its scripts run. Embedded web views with
   `ScrollToContainer` disable their own vertical scroll and forward
@@ -1843,9 +1853,14 @@ The message handler is reachable from every frame, while trust is decided
 by the main frame's URL, so an iframe of another origin must not be able to
 talk to Go: each window has a random secret (`crypto/rand`), passed only to
 the bridge's closure in its configuration, which prefixes every message;
-`handleMessage` drops messages without it. macOS additionally only accepts
-messages from the main frame (`WKScriptMessage.frameInfo.isMainFrame`);
-WebKitGTK exposes no frame information, so Linux relies on the secret.
+`handleMessage` drops messages without it. macOS and iOS additionally only
+accept messages from the main frame (`WKScriptMessage.frameInfo.isMainFrame`),
+and Android too (its web message listener's `isMainFrame`), which takes
+Eval's results only from the main frame and the bodies of requests only
+from the app's origins; WebView2's `WebMessageReceived` only hears the
+top-level document. WebKitGTK exposes no frame information, so Linux
+relies on the secret, as Android does on WebViews without a web message
+listener, where any frame can also answer an Eval.
 
 ### Plugins
 
@@ -4593,6 +4608,32 @@ closed window is retained.
     for the surface, which scrolls the content as over its own elements;
     a touchpad's pinch, the wheel by less than a notch with Ctrl held,
     still goes to the page, as pinches do on the other platforms.
+    WebView2 draws no more of a view than about 16k pixels (the GPU's
+    largest texture), and leaves the rest blank: a page with
+    `ScrollToContainer` taller than `tallestPage` (8192 pixels) lays out
+    that tall, its band, and is scrolled to the part of the view that
+    shows, from the first, as the page could scroll itself. `bandScript`
+    does it in the world of `keys.js` of each document of the web view:
+    Go asks it for a band through the DevTools protocol, in that world,
+    which it learns from what the script first tells, and the script
+    tells where the page is through a binding of that world alone, once
+    the page drew there, whenever the page moved, as it grew or shrank.
+    The view shows the page from where it told, never from where it was
+    asked to be, and no call waits on the page. As the part shown nears an
+    edge of the band, the page is asked once for the band with the part
+    in its middle (`nextBand`): a page too short for it stops as near as
+    it can, and goes on to it as it grows, which the script looks for in
+    the frame after a change of the DOM, a load, fonts, a transition or
+    an animation ending, or a resize, content overflowing a body of
+    `height: 100%` included. The band is in the page's pixels, which a
+    transform of the content scales. Its vertical overflow is hidden, as
+    a page as tall as its view has nothing to scroll: no scroll bar, and
+    `keys.js` leaves the keys that scroll to the content. It goes back to
+    its band when it scrolls itself, as to show the match of a find. The
+    script hears of the page loading and scrolling as these events go down
+    to the document, which the page cannot stop. Once the view is no
+    taller than `tallestPage`, the page is put back at its top and left to
+    its own overflow and scrolling, as one that never had a band.
     WebView2 tells of no key a page leaves unhandled: `keys.js`, built
     from `packages/bridge/src/keys-world.ts`, runs in an isolated world of
     each document of the web view, frames in its process included
@@ -6953,7 +6994,7 @@ which npm allows only for packages that exist: the first release uses an
 | skip taskbar | ignored | skip-taskbar hint | `ITaskbarList::DeleteTab` (the window style is untouched) |
 | FlashFrame | informational Dock bounce | urgency hint | `FlashWindowEx` until focused |
 | visible on all workspaces | `NSWindowCollectionBehaviorCanJoinAllSpaces` | `gtk_window_stick` | ignored |
-| window icon | ignored | `gtk_window_set_icon` | `WM_SETICON` at the window's DPI |
+| window icon | ignored | `_NET_WM_ICON` on X11, `gdk_toplevel_set_icon_list` on Wayland | `WM_SETICON` at the window's DPI |
 | URL schemes | Info.plist (`urlSchemes`); `RegisterURLScheme` makes the app the default handler | desktop entry + `mimeapps.list` | `HKCU\Software\Classes` |
 | downloads | `shouldPerformDownload`, non-displayable or attachment responses → `WKDownload` delegate | `download-started` / `decide-destination` on the web context; response policy for attachments | `DownloadStarting` (`ICoreWebView2_4`), replacing WebView2's download UI |
 | download controls (`ControlDownload`, linked by the first call: `LinkDownloadControls`) | progress by KVO of the `WKDownload`'s `progress`, held (retained) from then on; `cancel:`, whose end the backend reports; no pause (`ErrUnsupported`) | progress from `notify::estimated-progress`, received bytes of the response's content length; `webkit_download_cancel`; no pause | the `ICoreWebView2DownloadOperation` kept from then on: `BytesReceivedChanged`, `Pause` (interrupted as user-paused), `Resume`, `Cancel` |

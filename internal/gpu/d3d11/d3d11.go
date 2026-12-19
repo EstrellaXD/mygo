@@ -471,8 +471,10 @@ type Renderer struct {
 	pipelines gpu.Pipelines
 	held      bool
 	// shownOnce tells that a frame was presented, the first of which
-	// waited until the GPU had drawn it (awaitFirst).
+	// waited until the GPU had drawn it (awaitFirst), and shownAt when the
+	// last one presented, which tells a frame following a rest (afterRest).
 	shownOnce bool
+	shownAt   time.Time
 	part      gpu.Part
 	params    presentParameters
 	redrew    redrawn
@@ -1102,9 +1104,10 @@ func (r *Renderer) Render(s *scene.Scene) error {
 		return nil
 	} else if r.presentLater != nil {
 		r.cost.read(r.ctx)
-		if r.cost.fits() && r.lat.ready() {
+		if r.cost.fits() && r.lat.ready() && !r.afterRest() {
 			// It shows at the next composition, and the next frame builds
-			// after that (latency.go).
+			// after that (latency.go). A frame following a rest presents
+			// with sync interval 1 instead (afterRest).
 			if err := r.present(0); err != nil {
 				return err
 			}
@@ -1943,6 +1946,20 @@ func (r *Renderer) SkipFrame() {
 	r.waitRefresh()
 }
 
+// afterRest reports whether the display went without a frame since the last
+// one presented, this frame coming more than two refreshes after it: the
+// first frame of a drag after the window sat idle, or one after the main
+// thread stalled. Presented with sync interval 0, such a frame shows a
+// refresh late: the window manager composed nothing meanwhile, so the flip
+// waits for its next composition, and every frame built after that one
+// comes late too, missing the composition after it, two refreshes or more
+// apart for as long as it goes on. Presented with sync interval 1, it takes
+// the display's next vertical blank, and the frames after it build and
+// present on the display's pace again (Render).
+func (r *Renderer) afterRest() bool {
+	return !r.shownAt.IsZero() && time.Since(r.shownAt) > 2*r.cost.refreshPeriod()
+}
+
 // waitComposed has the frame following one presented with sync interval 0 wait
 // for the composition that shows it (Ready): at least half a refresh, in case
 // DWM has nothing to compose and returns at once, whatever the display's rate,
@@ -2090,6 +2107,7 @@ func (r *Renderer) show(sync uintptr) error {
 	if failed(hr) {
 		return fmt.Errorf("d3d11: present failed: %#x", uint32(hr))
 	}
+	r.shownAt = time.Now()
 	// A frame presented while the window shows nowhere, as the first of a
 	// window made hidden, may not be what the window shows once it does:
 	// the next frame draws whole.

@@ -1,6 +1,7 @@
 package video
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,7 +9,29 @@ import (
 
 	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/ui"
 )
+
+// The same 64×48 pixels, twice as wide as tall, fit a 64×48 box
+// with 12 rows to spare above and below. Sample the whole buffer.
+func TestAnamorphicVideo(t *testing.T) {
+	data := bytes.Clone(rgbMP4)
+	i := bytes.Index(data, []byte("pasp"))
+	if i < 0 {
+		t.Fatal("rgb.mp4 has no pixel aspect ratio")
+	}
+	data[i+7] = 2 // horizontal spacing, 1 → 2
+	p, tt, shows := played(t, func() (*ui.VideoPlayer, error) { return OpenData(data) })
+	fromStart(t, p, tt, shows)
+	img := tt.Image()
+	for _, y := range []int{11, 12, 35, 36} {
+		for _, x := range []int{1, 62} {
+			if c := img.RGBAAt(x, y); near(c, red) != (y >= 12 && y < 36) {
+				t.Errorf("at (%d, %d): %v, want red only in rows 12–35", x, y, c)
+			}
+		}
+	}
+}
 
 // TestFailedStays checks that a video AVFoundation gives no picture for
 // stays failed, its player paused, as the watching goroutine polls it

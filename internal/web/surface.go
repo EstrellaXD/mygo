@@ -54,7 +54,11 @@ type surface struct {
 	observer             js.Value
 	closed               bool
 	composing            bool
-	text                 platform.TextInputState
+	// ending tells that the textarea loses the focus a moment to end the
+	// browser's composition (endComposition): its events are not the
+	// content's.
+	ending bool
+	text   platform.TextInputState
 	// copied tells that a key copying went to the content, which the copy
 	// event that follows does not repeat.
 	copied bool
@@ -374,11 +378,17 @@ func (s *surface) listen() {
 	})
 
 	s.on(in, "focus", true, func(js.Value) {
+		if s.ending {
+			return
+		}
 		s.w.focused = true
 		s.w.h.Focused()
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
 	})
 	s.on(in, "blur", true, func(js.Value) {
+		if s.ending {
+			return
+		}
 		s.w.focused = false
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
 		s.w.h.Blurred()
@@ -403,11 +413,17 @@ func (s *surface) listen() {
 	})
 	s.on(in, "compositionstart", true, func(js.Value) { s.composing = true })
 	s.on(in, "compositionupdate", true, func(e js.Value) {
+		if s.ending {
+			return
+		}
 		t := e.Get("data").String()
 		s.send(platform.SurfaceEvent{Kind: platform.TextComposition, Text: t, Caret: utf8.RuneCountInString(t)})
 	})
 	s.on(in, "compositionend", true, func(e js.Value) {
 		s.composing = false
+		if s.ending {
+			return
+		}
 		s.send(platform.SurfaceEvent{Kind: platform.TextComposition})
 		if t := e.Get("data"); t.Type() == js.TypeString && t.String() != "" {
 			s.send(platform.SurfaceEvent{Kind: platform.TextInput, Text: t.String()})
@@ -1011,6 +1027,9 @@ func (s *surface) SetCursor(c platform.Cursor) {
 // the focused textarea changes, in the layout of the input's keyboard.
 // Keys of a hardware keyboard come either way.
 func (s *surface) SetTextInput(t platform.TextInputState) {
+	if s.leftComposition(t) {
+		s.endComposition()
+	}
 	if mode := inputMode(t); mode != inputMode(s.text) {
 		s.input.Call("setAttribute", "inputmode", mode)
 	}
@@ -1027,6 +1046,36 @@ func (s *surface) SetTextInput(t platform.TextInputState) {
 	st.Set("left", ftoa(t.Caret.X)+"px")
 	st.Set("top", ftoa(t.Caret.Y)+"px")
 	st.Set("height", ftoa(max(t.Caret.H, 1))+"px")
+}
+
+// leftComposition reports whether the content ended what the browser
+// composes as t follows the input it was composed in: the focus left that
+// input, which committed it or gave it up.
+func (s *surface) leftComposition(t platform.TextInputState) bool {
+	if !s.composing || t.Active && t.Client == s.text.Client {
+		return false
+	}
+	if c := s.text.Client; c != nil {
+		_, marked := c.MarkedRange()
+		return !marked
+	}
+	return true
+}
+
+// endComposition ends the browser's composition, which it ends only as
+// the textarea loses the focus: else the input method goes on composing
+// the word the content committed, which the next input would get again.
+// What the browser sends meanwhile is the content's already.
+func (s *surface) endComposition() {
+	if !js.Global().Get("document").Get("activeElement").Equal(s.input) {
+		return
+	}
+	s.ending = true
+	s.input.Call("blur")
+	s.focus()
+	s.ending = false
+	s.composing = false
+	s.input.Set("value", "")
 }
 
 // inputMode returns the textarea's inputmode for t: none while nothing

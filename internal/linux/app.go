@@ -342,17 +342,19 @@ func (a appController) CancelBounce(int) {
 // SetDockMenu does nothing: there is no Dock.
 func (a appController) SetDockMenu(*platform.Menu) {}
 
-// SetDockIcon gives windows the icon on X11 (_NET_WM_ICON), those that
-// have none of their own. GTK 4 names windows' icons from the icon theme
-// alone, and Wayland compositors take them from the desktop entry.
+// SetDockIcon gives the app's icon to windows without one of their own.
 func (a appController) SetDockIcon(png []byte) error {
-	if _, err := pixbufFromPNG(png); err != nil {
-		return err
+	if png != nil {
+		pix, err := pixbufFromPNG(png)
+		if err != nil {
+			return err
+		}
+		gObjectUnref(pix)
 	}
 	a.b.dockIcon = png
 	for _, w := range a.b.windows {
 		if w.icon == nil {
-			w.applyIcon(png)
+			w.applyIcon()
 		}
 	}
 	return nil

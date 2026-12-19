@@ -21,6 +21,9 @@ type Surface struct {
 	// SurfaceBGRA, opaque or premultiplied as Image's pixels are.
 	Format SurfaceFormat
 	Matrix YUVMatrix
+	// DisplaySize is the size in square pixels for fitting the picture.
+	// Zero uses the image's W and H, which always size the planes.
+	DisplaySize [2]float32
 	// Planes are the frame in memory, for renderers to upload: the luma
 	// and the chroma of NV12, or BGRA's one. Nil for a frame only on the
 	// GPU, as Native has it.

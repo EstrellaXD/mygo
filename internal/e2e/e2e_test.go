@@ -4200,6 +4200,46 @@ func TestContentWindowTyping(t *testing.T) {
 	eventually(t, "the composed text", func() bool { return text() == "héllo日本" })
 }
 
+// TestContentWindowComposingCommittedOnBlur clicks a button while an input
+// method composes in a text input: the input commits what is composed
+// before the button's OnClick runs, and the input method, told to give the
+// composition up as the focus left, types it no second time (#4090).
+func TestContentWindowComposingCommittedOnBlur(t *testing.T) {
+	var frames atomic.Int32
+	msg := ui.NewSignal("")
+	var sent []string // on the main thread
+	view := func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(20)).Draw(countFrames(&frames)).Children(func() {
+			ui.TextInput(msg).Style(style.Width(300))
+			ui.Button("Send").Style(style.Width(300)).OnClick(func() { sent = append(sent, msg.Peek()) })
+		})
+	}
+	state := func() (m string, s []string) {
+		mygo.RunOnMain(func() { m, s = msg.Peek(), slices.Clone(sent) })
+		return m, s
+	}
+	w := newWindow(t, mygo.WindowOptions{Title: "Composing", Width: 400, Height: 200, Content: ui.View(view)})
+	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
+	if !clickAndType(w, 100, 34, "hi ") {
+		t.Skip("typing automation not available on this platform or input source")
+	}
+	eventually(t, "the typed text", func() bool { m, _ := state(); return m == "hi " })
+	if !compose(w, "にほん", 3, false) {
+		t.Skip("composing automation not available on this platform")
+	}
+	click(w, 100, 82)
+	eventually(t, "Send clicked", func() bool { _, s := state(); return len(s) > 0 })
+	if m, s := state(); m != "hi にほん" || s[0] != "hi にほん" {
+		t.Fatalf("sent %q, the input holds %q; want both %q", s[0], m, "hi にほん")
+	}
+	// Typed after it, at its end, the text has the composition once.
+	clickAndType(w, 300, 34, "!")
+	eventually(t, "the text typed after", func() bool { m, _ := state(); return strings.HasSuffix(m, "!") })
+	if m, _ := state(); m != "hi にほん!" {
+		t.Fatalf("the input holds %q, want %q", m, "hi にほん!")
+	}
+}
+
 // TestContentWindowComposingKeys presses Escape and Return in a dialog's
 // text input while an input method composes: they are the input method's,
 // and neither close the dialog nor submit the input.

@@ -285,7 +285,9 @@ Other properties:
   `SetMaximumSize` gives grows or shrinks to them, its top-left corner
   staying put, unless it is minimized, maximized or in full screen.
 - `SetIcon(png)` gives the window its own icon in its title bar and taskbar
-  button (Linux, Windows).
+  button (Linux, Windows). On Wayland this takes GTK 4.20 or later and
+  a compositor that supports `xdg-toplevel-icon-v1`. Other Wayland
+  desktops use the icon from the desktop entry.
 - `SetSkipTaskbar` hides the window from the taskbar (Linux, Windows).
 - `SetAutoHideMenuBar` hides the menu bar until Alt or F10, or shows it
   for good again (Linux, Windows).

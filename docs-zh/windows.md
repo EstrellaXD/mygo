@@ -184,7 +184,7 @@ inner := max(win.CornerRadius()-8, 0) // a card 8 DIPs in from the edges
 其他属性：
 
 - `SetTitle`、`SetResizable`、`SetMovable`、`SetMinimizable`、`SetMaximizable`、`SetClosable`、`SetMinimumSize`、`SetMaximumSize`、`SetAspectRatio`、`SetAlwaysOnTop`、`SetOpacity`、`SetHasShadow`、`SetBackgroundColor` 和 `SetVibrancy` 更改选项所设置的内容。在 Windows 上，`SetVibrancy` 更改用材质创建的窗口的材质，在其他窗口中则不显示任何材质。在 Linux 上，窗口保留创建时的阴影（`DisableShadow`）。
-- `SetIcon(png)` 给窗口自己的图标，显示在标题栏和任务栏按钮中（Linux、Windows）。
+- `SetIcon(png)` 为窗口设置标题栏和任务栏按钮的图标（Linux、Windows）。在 Wayland 下需要 GTK 4.20 或更高版本，并且合成器要支持 `xdg-toplevel-icon-v1`。其他 Wayland 环境使用桌面条目中的图标。
 - `SetSkipTaskbar` 让窗口不出现在任务栏中（Linux、Windows）。
 - `SetAutoHideMenuBar` 隐藏菜单栏，直到按 Alt 或 F10，或永久重新显示它（Linux、Windows）。
 - `SetVisibleOnAllWorkspaces` 在每个 Space 或虚拟桌面上显示它（macOS、Linux）；在 macOS 上还会像浮层一样显示在全屏的其他应用之上，即使设置了 `DisableFullScreen`，只要应用是辅助应用（`ActivationPolicyAccessory`、`App.Dock.Hide`）：macOS 在那里不显示常规应用的窗口，只显示[面板](#面板)。

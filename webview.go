@@ -50,7 +50,9 @@ type WebViewOptions struct {
 	// and the touchpad over the web view scroll the native UI as over its
 	// own elements, and on iOS and Android so does a finger's vertical
 	// drag; a pinch, a tap, a long press and a horizontal drag still go to
-	// the page.
+	// the page. On Windows, a page taller than 8192 physical pixels lays
+	// out that tall, scrolled to the part that shows: measure its height
+	// with scrollY added.
 	ScrollToContainer bool
 }
 

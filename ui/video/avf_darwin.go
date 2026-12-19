@@ -50,6 +50,7 @@ var (
 	cvBufferRelease             func(buf uintptr)
 	cvBufferRetain              func(buf uintptr) uintptr
 	cvBufferGetAttachment       func(buf, key, mode uintptr) uintptr
+	cvImageBufferGetDisplaySize func(buf uintptr) cgSize
 	cvPixelBufferGetWidth       func(buf uintptr) uint
 	cvPixelBufferGetHeight      func(buf uintptr) uint
 	cvPixelBufferGetPixelFormat func(buf uintptr) uint32
@@ -201,6 +202,7 @@ func loadAVFoundation() error {
 		purego.RegisterLibFunc(&cvBufferRelease, cv, "CVBufferRelease")
 		purego.RegisterLibFunc(&cvBufferRetain, cv, "CVBufferRetain")
 		purego.RegisterLibFunc(&cvBufferGetAttachment, cv, "CVBufferGetAttachment")
+		purego.RegisterLibFunc(&cvImageBufferGetDisplaySize, cv, "CVImageBufferGetDisplaySize")
 		purego.RegisterLibFunc(&cvPixelBufferGetWidth, cv, "CVPixelBufferGetWidth")
 		purego.RegisterLibFunc(&cvPixelBufferGetHeight, cv, "CVPixelBufferGetHeight")
 		purego.RegisterLibFunc(&cvPixelBufferGetPixelFormat, cv, "CVPixelBufferGetPixelFormatType")
@@ -521,7 +523,9 @@ func (e *avEngine) Frame(t time.Time) (media.Picture, bool, bool) {
 			if cvPixelBufferGetPixelFormat(buf) == pixelFormat420f {
 				m += scene.FullRange
 			}
-			e.surface = &scene.Surface{Format: scene.SurfaceNV12, Matrix: m, Native: buf}
+			size := cvImageBufferGetDisplaySize(buf)
+			e.surface = &scene.Surface{Format: scene.SurfaceNV12, Matrix: m, Native: buf,
+				DisplaySize: [2]float32{float32(size.W), float32(size.H)}}
 			e.mu.Lock()
 			if e.state == media.Loading {
 				e.state = media.Ready

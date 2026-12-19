@@ -239,6 +239,7 @@ func newTester(setup func(h *testHost), view func(), width, height float32, o Te
 	watchGraph()
 	// The language of the Tester before, which the app's catalogs said.
 	i18nlink.TesterLocale.Store(nil)
+	lastLanguage = ""
 	h := &testHost{native: true}
 	if setup != nil {
 		setup(h)

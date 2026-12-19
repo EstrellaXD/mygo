@@ -323,3 +323,92 @@ func TestDwmFlushShared(t *testing.T) {
 		t.Fatalf("%d calls to DwmFlush for two waits", n)
 	}
 }
+
+// TestFrameAfterRestKeepsDisplayPace checks that the frame after a rest,
+// presented more than two refreshes after the one before it, as the first
+// frame of a drag after an idle window is, presents with sync interval 1:
+// presented with interval 0 it shows a refresh late, the window manager
+// having composed nothing meanwhile, and the frames built after it miss
+// each composition too. The frames that follow it present with interval 0
+// again.
+func TestFrameAfterRestKeepsDisplayPace(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer func(f func(_, _ time.Duration)) { awaitRefresh = f }(awaitRefresh)
+	awaitRefresh = func(_, _ time.Duration) {}
+	defer func(ms uintptr) { latencyTimeout = ms }(latencyTimeout)
+	latencyTimeout = 50 // a window that never shows signals no room
+
+	m := gputest.NewChanging(1)
+	s := m.Scene()
+	r, err := New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+	posted := make(chan func(), 4)
+	r.SetPost(func(f func()) { posted <- f })
+	// A long refresh keeps the test clear of how fast the machine draws and
+	// presents: a frame on the display's pace comes well within two of them,
+	// even on a software device.
+	r.cost.period = 100 * time.Millisecond
+	period := r.cost.refreshPeriod()
+
+	// Rest bounds.
+	if r.afterRest() {
+		t.Fatal("a rest before any frame presented")
+	}
+	r.shownAt = time.Now().Add(-2*period - time.Millisecond)
+	if !r.afterRest() {
+		t.Fatal("no rest more than two refreshes after the last frame presented")
+	}
+	r.shownAt = time.Now().Add(-period)
+	if r.afterRest() {
+		t.Fatal("a rest one refresh after the last frame presented")
+	}
+	r.shownAt = time.Time{}
+
+	var syncs []uintptr
+	defer func(f func(_, _, _ uintptr, _ *presentParameters) uintptr) { presentCall = f }(presentCall)
+	present := presentCall
+	presentCall = func(sc, sync, flags uintptr, params *presentParameters) uintptr {
+		syncs = append(syncs, sync)
+		return present(sc, sync, flags, params)
+	}
+	// frame presents a new scene, giving it the room the screen would have
+	// had: a token on the latency object. ago is when the frame before it
+	// presented, zero for the first frame, none before it.
+	frame := func(ago time.Duration) {
+		if ago > 0 {
+			r.shownAt = time.Now().Add(-ago)
+		} else {
+			r.shownAt = time.Time{}
+		}
+		r.lat.mu.Lock()
+		r.lat.token = true
+		r.lat.mu.Unlock()
+		if err := r.Render(m.Scene()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frame(0) // the first frame
+	wait.For(t, "the composition's end", posted)()
+	frame(time.Millisecond) // a refresh after the last one presented
+	wait.For(t, "the composition's end", posted)()
+	if len(syncs) != 2 || syncs[0] != 0 || syncs[1] != 0 {
+		t.Fatalf("frames on the display's pace presented with sync intervals %v, want [0 0]", syncs)
+	}
+	// The window sat idle: the last frame presented many refreshes ago.
+	frame(time.Second)
+	if len(syncs) != 3 || syncs[2] != 1 {
+		t.Fatalf("the frame after a rest presented with sync intervals %v, want 1 for it", syncs)
+	}
+	if r.pending {
+		t.Fatal("the frame after a rest waits to present")
+	}
+	frame(time.Millisecond) // on the display's pace again
+	wait.For(t, "the composition's end", posted)()
+	if len(syncs) != 4 || syncs[3] != 0 {
+		t.Fatalf("the frame following the rest's presented with sync intervals %v, want 0 for it", syncs)
+	}
+}

@@ -237,7 +237,9 @@ func (t *TextInputElement) ReplaceText(start, end int, s string) *TextInputEleme
 
 // Composing reports whether an input method composes text in the input,
 // as Pinyin before a candidate is chosen: its value holds the text once
-// composed. Keys typed meanwhile are the input method's, as Enter
+// composed, or once the focus leaves, which commits it as it is before
+// the element's OnFocus(false) and the OnClick of a button that took the
+// focus run. Keys typed meanwhile are the input method's, as Enter
 // choosing a candidate: they submit nothing and press no shortcut. A
 // binding, memo or effect reading it runs again as composing starts or
 // ends.
